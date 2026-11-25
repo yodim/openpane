@@ -1,0 +1,9 @@
+node_modules/
+dist/
+coverage/
+.env.local
+public/config.json
+# generated manifests (see manifests/generate.js)
+/manifest.xml
+/manifest.*.xml
+*.log
