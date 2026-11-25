@@ -6,12 +6,11 @@
  */
 const fs = require("fs");
 const path = require("path");
-const { readEnvLocal, ENV_FILE } = require("./env");
+const { readEnvLocal, devBaseUrl, ENV_FILE } = require("./env");
 
 const OUT = path.join(__dirname, "..", "public", "config.json");
-const DEV_BASE_URL = "https://localhost:3000/gateway/v1";
-
 const env = readEnvLocal();
+const DEV_BASE_URL = `${devBaseUrl(env)}/gateway/v1`;
 if (!fs.existsSync(ENV_FILE)) {
   console.error("No .env.local found. Copy .env.local.example to .env.local and fill it in.");
   process.exit(1);

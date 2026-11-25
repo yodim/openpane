@@ -3,11 +3,12 @@
 /**
  * Generates an add-in only manifest from manifests/manifest.template.xml.
  *
- * Usage: node manifests/generate.js <target> <baseUrl> [--out <file>] [--id <guid>]
+ * Usage: node manifests/generate.js <target> [baseUrl] [--out <file>] [--id <guid>]
  *        [--name <display name>] [--provider <provider name>] [--support-url <url>] [--version <x.y.z.w>]
  *
  * The id defaults to a stable GUID derived from the target name, so each target (dev, internal,
  * public, ...) can be installed side by side and keeps its identity across regenerations.
+ * For the dev target the base URL defaults to https://localhost:<DEV_SERVER_PORT from .env.local>.
  */
 const crypto = require("crypto");
 const fs = require("fs");
@@ -15,10 +16,11 @@ const path = require("path");
 
 const TEMPLATE = path.join(__dirname, "manifest.template.xml");
 const ROOT = path.join(__dirname, "..");
+const { devBaseUrl } = require("../scripts/env");
 
 function usage(message) {
   if (message) console.error(`Error: ${message}`);
-  console.error("Usage: node manifests/generate.js <target> <baseUrl> [--out file] [--id guid] [--name text]");
+  console.error("Usage: node manifests/generate.js <target> [baseUrl] [--out file] [--id guid] [--name text]");
   console.error("       [--provider text] [--support-url url] [--version x.y.z.w]");
   process.exit(1);
 }
@@ -55,8 +57,9 @@ function escapeXml(value) {
 
 function main() {
   const { positional, options } = parseArgs(process.argv.slice(2));
-  const [target, rawBaseUrl] = positional;
+  const [target, givenBaseUrl] = positional;
   if (!target || !/^[a-z0-9-]+$/i.test(target)) usage("a target name such as dev, internal or public is required");
+  const rawBaseUrl = givenBaseUrl || (target === "dev" ? devBaseUrl() : undefined);
   if (!rawBaseUrl) usage("a base URL is required, e.g. https://localhost:3000");
 
   let baseUrl;

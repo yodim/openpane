@@ -45,6 +45,9 @@ npm start
 ```
 
 `/gateway/*` on the dev server is forwarded to `GATEWAY_URL`. Production builds have no proxy.
+
+If port 3000 is already taken, set `DEV_SERVER_PORT` in `.env.local` and rerun `npm run config:dev`.
+The manifest, the dev server and the dev `config.json` all follow it.
 `.env.local` and `public/config.json` are gitignored. Never put a token in either file.
 
 ## Sideloading
@@ -56,6 +59,11 @@ The add-in uses an add-in only XML manifest. `npm run manifest:dev` (also run by
   network folder, add that folder under **File > Options > Trust Center > Trust Center Settings >
   Trusted Add-in Catalogs** (tick "Show in Menu"), restart the app, then pick it under
   **Home > Add-ins > More Add-ins > Shared Folder**.
+- **WSL**: run `npm start` inside WSL with the project on a Windows drive (`/mnt/c/...`). It starts the
+  dev server in WSL (reachable from Windows through localhost forwarding), adds the development CA to
+  your Windows user certificate store (accept the Windows prompt once), registers `manifest.xml` as a
+  developer add-in for desktop Office and opens Word (`npm start -- --app excel` or `--app powerpoint`
+  for the others). `npm stop` removes the registration.
 - **Mac**: copy `manifest.xml` to
   `~/Library/Containers/com.microsoft.Word/Data/Documents/wef/` (use `com.microsoft.Excel` or
   `com.microsoft.Powerpoint` for the other apps; create `wef` if it does not exist), restart the app, then
