@@ -73,6 +73,9 @@
     "webpack-cli": "^5.1.4",
     "webpack-dev-server": "^5.2.2"
   },
+  "overrides": {
+    "websocket-driver": "^0.8.3"
+  },
   "prettier": "office-addin-prettier-config",
   "browserslist": [
     "last 2 versions",
