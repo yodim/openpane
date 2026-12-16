@@ -65,6 +65,19 @@ describe("listModels", () => {
     });
     const error = await expectProviderError(provider.listModels(), "network");
     expect(error.message).toMatch(/CORS/);
+    expect(error.message).toContain("reachable from this network");
+  });
+
+  it("names the add-in origin and a local server in network advice", async () => {
+    const provider = createOpenAICompatibleProvider({
+      baseUrl: "http://localhost:11434/v1",
+      fetch: createMockGateway().fetch,
+      pageProtocol: "https:",
+      pageOrigin: "https://addin.example.com",
+    });
+    const error = await expectProviderError(provider.listModels(), "network");
+    expect(error.message).toContain("running on this computer");
+    expect(error.message).toContain("allow requests from https://addin.example.com (CORS)");
   });
 
   it("recognises mixed content when an https page calls an http URL", async () => {

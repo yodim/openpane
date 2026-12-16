@@ -10,6 +10,8 @@ export interface OpenAICompatibleOptions {
   fetch?: typeof fetch;
   /** Protocol of the page hosting the add-in, used to recognise mixed-content failures. */
   pageProtocol?: string;
+  /** Origin of the page hosting the add-in, named in CORS advice. */
+  pageOrigin?: string;
 }
 
 interface StreamDelta {
@@ -27,9 +29,8 @@ interface StreamChunk {
   error?: { message?: string } | string;
 }
 
-function defaultPageProtocol(): string | undefined {
-  const location = (globalThis as { location?: { protocol?: string } }).location;
-  return location?.protocol;
+function pageLocation(): { protocol?: string; origin?: string } | undefined {
+  return (globalThis as { location?: { protocol?: string; origin?: string } }).location;
 }
 
 export function joinUrl(baseUrl: string, path: string): string {
@@ -40,7 +41,8 @@ export function createOpenAICompatibleProvider(options: OpenAICompatibleOptions)
   const fetchFn =
     options.fetch ??
     ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
-  const pageProtocol = options.pageProtocol ?? defaultPageProtocol();
+  const pageProtocol = options.pageProtocol ?? pageLocation()?.protocol;
+  const pageOrigin = options.pageOrigin ?? pageLocation()?.origin;
 
   function headers(stream: boolean): Record<string, string> {
     const result: Record<string, string> = {
@@ -55,7 +57,7 @@ export function createOpenAICompatibleProvider(options: OpenAICompatibleOptions)
     try {
       return await fetchFn(joinUrl(options.baseUrl, path), init);
     } catch (error) {
-      throw errorFromFetchFailure(error, options.baseUrl, pageProtocol);
+      throw errorFromFetchFailure(error, options.baseUrl, pageProtocol, pageOrigin);
     }
   }
 

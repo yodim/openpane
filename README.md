@@ -56,8 +56,10 @@ pane is served from and which manifest points to it.
      does not exist), restart the app, then open it from **Home > Add-ins**.
    - **A whole organisation**: a Microsoft 365 administrator can deploy the manifest to chosen
      users from the Microsoft 365 admin center, under **Settings > Integrated apps > Upload custom apps**.
-3. Open **Home > OpenPane**. In Settings, enter the base URL of your endpoint and your key, click
-   **Test connection**, then pick a model.
+3. Open **Home > OpenPane**. On first use it asks which service you use: OpenAI, OpenRouter,
+   Mistral AI, Groq, DeepSeek, Ollama or LM Studio on your computer, or any other OpenAI-compatible
+   endpoint such as a company gateway. Choosing one fills in the base URL and links to the page where
+   you create a key. Enter your key, click **Test connection**, then pick a model.
 
 The task pane is loaded from GitHub Pages, so new releases reach you without reinstalling the manifest.
 
@@ -148,9 +150,10 @@ default profile; it never contains a token:
   To deploy with a default profile, place `config.json` next to `taskpane.html` on your web server.
 - In development, `npm run config:dev` writes `public/config.json`, which only the dev server serves.
 
-In **Settings** the user enters the base URL (unless locked), the key and the model.
-"Test connection" calls `GET {baseUrl}/models` and shows the number of models or a readable
-error (authentication, network or CORS, mixed content).
+In **Settings** the user picks a service or enters the base URL (unless locked), then the key and the
+model. "Test connection" calls `GET {baseUrl}/models` and shows the number of models or a readable
+error (authentication, network or CORS, mixed content). The service list lives in
+`src/config/presets.ts`; it only contains public services whose API accepts browser requests (CORS).
 
 ## Privacy and security
 
@@ -158,7 +161,7 @@ error (authentication, network or CORS, mixed content).
   other script it loads is Microsoft's `office.js`, which every add-in needs.
 - Your endpoint receives your messages, the selection when "Use selection" is on, and the document
   content the model reads through tools.
-- The key stays in memory unless you tick "Remember the token on this device". It is then kept in the
+- The key stays in memory unless you tick "Remember the API key on this device". It is then kept in the
   browser storage of the origin the task pane is served from.
 - Document content is treated as untrusted data: it is sent in user messages or tool results, never in
   the system prompt. Changes to the file always need your confirmation.

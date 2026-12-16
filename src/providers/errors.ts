@@ -112,7 +112,8 @@ export function errorFromResponse(
 export function errorFromFetchFailure(
   error: unknown,
   baseUrl: string,
-  pageProtocol: string | undefined
+  pageProtocol: string | undefined,
+  pageOrigin?: string
 ): ProviderError {
   if (isAbortError(error)) return new ProviderError("aborted", "Request stopped.");
   let target: URL | undefined;
@@ -133,9 +134,14 @@ export function errorFromFetchFailure(
     );
   }
   const where = target ? target.origin : baseUrl;
+  const running =
+    target && isLoopbackHost(target.hostname)
+      ? "Check that the server is running on this computer."
+      : "Check the address, and that the server is running and reachable from this network.";
+  const origin = pageOrigin && pageOrigin !== "null" ? pageOrigin : "this add-in's origin";
   return new ProviderError(
     "network",
-    `Could not reach ${where}. The gateway may be down or unreachable from this network, or it does not allow this add-in's origin (CORS).`
+    `Could not reach ${where}. ${running} The server must also allow requests from ${origin} (CORS).`
   );
 }
 

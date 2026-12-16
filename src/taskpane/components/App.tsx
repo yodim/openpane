@@ -60,6 +60,7 @@ export default function App({ runtime, store, toolset }: AppProps) {
         settings={settings}
         runtime={runtime}
         models={models}
+        welcome={!isConfigured(settings)}
         canCancel={isConfigured(settings)}
         onModelsLoaded={setModels}
         onSave={save}

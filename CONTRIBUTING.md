@@ -35,6 +35,8 @@ Keep commits small and focused, with messages in English that follow
 - Document content is untrusted input. It goes into user messages or tool results, never into the
   system prompt.
 - No third-party scripts, CDNs or telemetry. Requests go only to the configured base URL.
+- A service in `src/config/presets.ts` must be public and its API must accept browser requests from
+  any origin (check the CORS preflight for `GET /models` and `POST /chat/completions`).
 - New behaviour comes with tests. The tests use Vitest, the mock gateway and the Office fakes in `test/`.
 
 ## Releasing (maintainers)
