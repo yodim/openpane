@@ -313,11 +313,12 @@ function parseChoice<T extends string>(
   key: string,
   choices: readonly T[]
 ): T {
-  const value = requireString(raw, key).toLowerCase() as T;
-  if (!choices.includes(value)) {
+  const value = requireString(raw, key).trim().toLowerCase();
+  const choice = choices.find((item) => item.toLowerCase() === value);
+  if (choice === undefined) {
     throw new ToolArgumentError(`"${key}" must be one of ${choices.join(", ")}.`);
   }
-  return value;
+  return choice;
 }
 
 function parseNumberIn(
@@ -586,6 +587,68 @@ function describeFilter(action: FilterAction): string {
   return `Show only rows where ${action.criteria1}${
     action.criteria2 ? ` ${action.join} ${action.criteria2}` : ""
   }`;
+}
+
+const CHART_TYPES = {
+  column: "ColumnClustered",
+  stackedColumn: "ColumnStacked",
+  bar: "BarClustered",
+  stackedBar: "BarStacked",
+  line: "Line",
+  lineMarkers: "LineMarkers",
+  pie: "Pie",
+  doughnut: "Doughnut",
+  area: "Area",
+  scatter: "XYScatter",
+} as const;
+type ChartKind = keyof typeof CHART_TYPES;
+const SERIES_BY = { auto: "Auto", columns: "Columns", rows: "Rows" } as const;
+const LEGEND = {
+  right: "Right",
+  bottom: "Bottom",
+  top: "Top",
+  left: "Left",
+  none: "None",
+} as const;
+
+interface ChartSpec {
+  address: string;
+  type: ChartKind;
+  title?: string;
+  seriesBy: keyof typeof SERIES_BY;
+  legend?: keyof typeof LEGEND;
+  /** Top-left cell, optionally on another sheet. */
+  position?: string;
+}
+
+const CHART_LABELS: Record<ChartKind, string> = {
+  column: "Column chart",
+  stackedColumn: "Stacked column chart",
+  bar: "Bar chart",
+  stackedBar: "Stacked bar chart",
+  line: "Line chart",
+  lineMarkers: "Line chart with markers",
+  pie: "Pie chart",
+  doughnut: "Doughnut chart",
+  area: "Area chart",
+  scatter: "Scatter chart",
+};
+
+function describeChart(spec: ChartSpec, position: string): string {
+  return [
+    `${CHART_LABELS[spec.type]}${spec.title ? ` "${spec.title}"` : ""}`,
+    `placed at ${position}`,
+    spec.seriesBy === "auto" ? "" : `series by ${spec.seriesBy}`,
+    spec.legend === undefined ? "" : spec.legend === "none" ? "no legend" : `legend ${spec.legend}`,
+  ]
+    .filter(Boolean)
+    .join(", ");
+}
+
+/** Where a chart goes when no position is given: two columns right of its data. */
+function defaultChartPosition(source: string): string {
+  const box = boxOf(source);
+  return box ? cellName(box.r0, Math.min(box.c1 + 2, SHEET_COLUMNS - 1)) : "A1";
 }
 
 export function valuesToTsv(values: CellValue[][]): string {
@@ -1351,6 +1414,79 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
       }),
   });
 
+  const addChart = defineTool<ChartSpec>({
+    name: "add_chart",
+    description:
+      "Adds a chart of a range. Include the header row and the category column in the range: Excel uses them for series names and axis labels. By default the chart goes two columns to the right of its data; position puts its top-left corner at a cell, possibly on another sheet.",
+    parameters: {
+      type: "object",
+      properties: {
+        address: { type: "string", description: 'Data range, e.g. "Sheet1!A1:C13".' },
+        type: { type: "string", enum: Object.keys(CHART_TYPES), description: "Default column." },
+        title: { type: "string" },
+        seriesBy: {
+          type: "string",
+          enum: Object.keys(SERIES_BY),
+          description: "Whether each column or each row is a series (default auto).",
+        },
+        legend: { type: "string", enum: Object.keys(LEGEND) },
+        position: { type: "string", description: 'Top-left cell, e.g. "F2" or "Summary!B2".' },
+      },
+      required: ["address"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: EXCEL_1_2,
+    parse: (raw) => ({
+      address: requireString(raw, "address"),
+      type: present(raw, "type")
+        ? parseChoice(raw, "type", Object.keys(CHART_TYPES) as ChartKind[])
+        : "column",
+      ...(present(raw, "title") ? { title: requireString(raw, "title").trim() } : {}),
+      seriesBy: present(raw, "seriesBy")
+        ? parseChoice(raw, "seriesBy", Object.keys(SERIES_BY) as Array<keyof typeof SERIES_BY>)
+        : "auto",
+      ...(present(raw, "legend")
+        ? { legend: parseChoice(raw, "legend", Object.keys(LEGEND) as Array<keyof typeof LEGEND>) }
+        : {}),
+      ...(present(raw, "position") ? { position: requireString(raw, "position").trim() } : {}),
+    }),
+    preview: (spec) => ({
+      action: "Add chart",
+      target: spec.address,
+      content: describeChart(spec, spec.position ?? defaultChartPosition(spec.address)),
+    }),
+    execute: (spec) =>
+      run(async (context) => {
+        const source = await trimToUsed(context, getRange(context, spec.address));
+        if (!source) throw new Error(`${spec.address} is empty: there is nothing to chart.`);
+        source.load("address");
+        await context.sync();
+        const position = splitAddress(spec.position ?? defaultChartPosition(source.address));
+        const worksheet = position.sheet
+          ? context.workbook.worksheets.getItem(position.sheet)
+          : source.worksheet;
+        const chart = worksheet.charts.add(
+          CHART_TYPES[spec.type],
+          source,
+          SERIES_BY[spec.seriesBy]
+        );
+        if (spec.title) chart.title.text = spec.title;
+        if (spec.legend === "none") chart.legend.visible = false;
+        else if (spec.legend) chart.legend.position = LEGEND[spec.legend];
+        chart.setPosition(position.range);
+        chart.load("name");
+        worksheet.load("name");
+        await context.sync();
+        return {
+          chart: chart.name,
+          sheet: worksheet.name,
+          source: source.address,
+          position: position.range,
+        };
+      }),
+  });
+
   return [
     getSelection,
     readRange,
@@ -1364,6 +1500,7 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
     createTable,
     sortRange,
     filterTable,
+    addChart,
     addSheet,
     renameSheet,
     deleteSheet,

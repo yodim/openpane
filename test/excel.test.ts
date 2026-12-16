@@ -21,6 +21,7 @@ describe("Excel tools", () => {
         "create_table",
         "sort_range",
         "filter_table",
+        "add_chart",
         "add_sheet",
         "rename_sheet",
         "delete_sheet",
@@ -623,6 +624,68 @@ describe("Excel tools", () => {
     );
     expect(() => filter.parse({ table: "Sales", column: "Region" })).toThrow(/exactly one of/);
     expect(() => filter.parse({ table: "Sales", values: ["x"] })).toThrow(/"column" is needed/);
+  });
+
+  it("adds a chart next to its data or at a given cell", async () => {
+    const excel = createFakeExcel();
+    const sheet = excel.sheets[0];
+    sheet.set("A1:C4", [
+      ["Month", "Sales", "Costs"],
+      ["Jan", 10, 8],
+      ["Feb", 12, 9],
+      ["Mar", 15, 9],
+    ]);
+    const { tools } = createExcelToolset(excel.run);
+    const add = byName(tools, "add_chart");
+    const args = add.parse({
+      address: "A1:C4",
+      type: "line",
+      title: "Sales and costs",
+      legend: "bottom",
+    });
+    expect(await add.preview!(args)).toEqual({
+      action: "Add chart",
+      target: "A1:C4",
+      content: 'Line chart "Sales and costs", placed at E1, legend bottom',
+    });
+    expect(await add.execute(args)).toEqual({
+      chart: "Chart 1",
+      sheet: "Sheet1",
+      source: "Sheet1!A1:C4",
+      position: "E1",
+    });
+    const [chart] = sheet.chartItems;
+    expect([
+      chart.type,
+      chart.source,
+      chart.seriesBy,
+      chart.title.text,
+      chart.legend.position,
+    ]).toEqual(["Line", "Sheet1!A1:C4", "Auto", "Sales and costs", "Bottom"]);
+    expect(chart.position).toEqual({ start: "E1" });
+
+    expect(
+      await call(tools, "add_chart", {
+        address: "A:B",
+        type: "pie",
+        seriesBy: "columns",
+        legend: "none",
+        position: "Data!B2",
+      })
+    ).toEqual({ chart: "Chart 2", sheet: "Data", source: "Sheet1!A1:B4", position: "B2" });
+    const pie = excel.sheets[1].chartItems[0];
+    expect([pie.type, pie.seriesBy, pie.legend.visible, pie.title.text]).toEqual([
+      "Pie",
+      "Columns",
+      false,
+      "",
+    ]);
+    await expect(call(tools, "add_chart", { address: "Data!F:F" })).rejects.toThrow(
+      /nothing to chart/
+    );
+    expect(() => add.parse({ address: "A1:B2", type: "radar" })).toThrow(/column, stackedColumn/);
+    expect(add.parse({ address: "A1:B2", type: "stackedColumn" }).type).toBe("stackedColumn");
+    expect(add.parse({ address: "A1:B2", type: "LINEMARKERS" }).type).toBe("lineMarkers");
   });
 
   it("surfaces Office errors such as a missing sheet", async () => {
