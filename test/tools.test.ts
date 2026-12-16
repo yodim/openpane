@@ -998,7 +998,14 @@ describe("PowerPoint tools", () => {
     expectToolset(
       tools,
       ["get_selected_slide_text", "list_slides", "read_slide", "list_layouts"],
-      ["add_slides", "add_text_box", "set_shape_text", "delete_shape", "delete_slides"]
+      [
+        "add_slides",
+        "add_text_box",
+        "set_shape_text",
+        "format_shape_text",
+        "delete_shape",
+        "delete_slides",
+      ]
     );
     expect(byName(tools, "get_selected_slide_text").requires).toEqual({
       set: "PowerPointApi",
@@ -1293,7 +1300,7 @@ describe("PowerPoint tools", () => {
     const addTextBox = byName(tools, "add_text_box");
     expect(await addTextBox.preview!(addTextBox.parse({ slideIndex: 1, text: "Note" }))).toEqual({
       action: "Add text box",
-      target: "Slide 1",
+      target: "Slide 1, at left 60, top 120 (600 × 200 pt)",
       content: "Note",
     });
     const result = (await call(tools, "add_text_box", {
@@ -1311,5 +1318,134 @@ describe("PowerPoint tools", () => {
     );
     expect(() => addTextBox.parse({ slideIndex: 0, text: "x" })).toThrow(ToolArgumentError);
     expect(() => addTextBox.parse({ slideIndex: 1, text: "  " })).toThrow(ToolArgumentError);
+  });
+  it("places a text box where it is asked to", async () => {
+    const ppt = createFakePowerPoint();
+    const { tools } = createPowerPointToolset(ppt.run);
+    const addTextBox = byName(tools, "add_text_box");
+    const args = addTextBox.parse({
+      slideIndex: 2,
+      text: "Source: survey",
+      left: 40,
+      top: 480,
+      width: 300.5,
+    });
+    expect((await addTextBox.preview!(args)).target).toBe(
+      "Slide 2, at left 40, top 480 (300.5 × 200 pt)"
+    );
+    await addTextBox.execute(args);
+    const box = ppt.slides[1].shapeItems.at(-1)!;
+    expect([box.left, box.top, box.width, box.height]).toEqual([40, 480, 300.5, 200]);
+    expect(() => addTextBox.parse({ slideIndex: 1, text: "x", width: 0 })).toThrow(
+      /"width" must be a number from 1/
+    );
+    expect(() => addTextBox.parse({ slideIndex: 1, text: "x", left: "10" })).toThrow(
+      ToolArgumentError
+    );
+  });
+
+  it("formats a whole shape or the occurrences of a text in it", async () => {
+    const ppt = createFakePowerPoint();
+    const { tools } = createPowerPointToolset(ppt.run);
+    const body = ppt.slides[1].shapeItems[1];
+    body.textFrame.setText("Revenue grew\nCosts fell, revenue held");
+    const format = byName(tools, "format_shape_text");
+
+    const whole = format.parse({
+      slideIndex: 2,
+      shapeId: body.id,
+      size: 24,
+      align: "center",
+      underline: false,
+    });
+    expect(await format.preview!(whole)).toEqual({
+      action: "Format text",
+      target: 'Slide 2, shape "Content 2"',
+      content: "not underlined, 24 pt, centred",
+      current: "Revenue grew\nCosts fell, revenue held",
+    });
+    await format.execute(whole);
+    expect(body.textFrame.formatted("size", 24)).toEqual([
+      "Revenue grew\nCosts fell, revenue held",
+    ]);
+    expect(body.textFrame.formatted("underline", "None")).toHaveLength(1);
+    expect(body.textFrame.paragraphs.map((p) => p.align)).toEqual(["Center", "Center"]);
+
+    const all = format.parse({
+      slideIndex: 2,
+      shapeId: body.id,
+      find: "revenue",
+      bold: true,
+      color: "#c00000",
+    });
+    expect((await format.preview!(all)).target).toBe(
+      'Slide 2, shape "Content 2", "revenue" (all 2 occurrences)'
+    );
+    expect(await format.execute(all)).toEqual({
+      formatted: 'Slide 2, shape "Content 2", "revenue" (all 2 occurrences)',
+      format: "bold, colour #C00000",
+    });
+    expect(body.textFrame.formatted("bold")).toEqual(["Revenue", "revenue"]);
+    expect(body.textFrame.formatted("color", "#C00000")).toEqual(["Revenue", "revenue"]);
+
+    await call(tools, "format_shape_text", {
+      slideIndex: 2,
+      shapeId: body.id,
+      find: "revenue",
+      matchCase: true,
+      italic: true,
+      font: "Georgia",
+    });
+    expect(body.textFrame.formatted("italic")).toEqual(["revenue"]);
+    expect(body.textFrame.formatted("name", "Georgia")).toEqual(["revenue"]);
+
+    await call(tools, "format_shape_text", {
+      slideIndex: 2,
+      shapeId: body.id,
+      find: "Revenue",
+      occurrence: 2,
+      underline: true,
+    });
+    expect(body.textFrame.formatted("underline", "Single")).toEqual(["revenue"]);
+  });
+
+  it("refuses formats it cannot apply", async () => {
+    const ppt = createFakePowerPoint();
+    const { tools } = createPowerPointToolset(ppt.run);
+    const format = byName(tools, "format_shape_text");
+    const title = ppt.slides[1].shapeItems[0].id;
+    expect(() => format.parse({ slideIndex: 2, shapeId: title })).toThrow(/at least one format/);
+    expect(() => format.parse({ slideIndex: 2, shapeId: title, color: "red" })).toThrow(
+      /hex colour/
+    );
+    expect(() => format.parse({ slideIndex: 2, shapeId: title, align: "middle" })).toThrow(
+      /left, center, right, justify/
+    );
+    expect(() => format.parse({ slideIndex: 2, shapeId: title, size: 0 })).toThrow(
+      /"size" must be a number from 1 to 400/
+    );
+    expect(() =>
+      format.parse({ slideIndex: 2, shapeId: title, occurrence: 1, bold: true })
+    ).toThrow(/needs "find"/);
+    await expect(
+      call(tools, "format_shape_text", {
+        slideIndex: 2,
+        shapeId: title,
+        find: "Budget",
+        bold: true,
+      })
+    ).rejects.toThrow(/does not contain "Budget"/);
+    await expect(
+      call(tools, "format_shape_text", {
+        slideIndex: 2,
+        shapeId: title,
+        find: "Agenda",
+        occurrence: 2,
+        bold: true,
+      })
+    ).rejects.toThrow(/contains "Agenda" 1 time, not 2/);
+    await expect(
+      call(tools, "format_shape_text", { slideIndex: 1, shapeId: "pic", bold: true })
+    ).rejects.toThrow(/cannot hold text/);
   });
 });

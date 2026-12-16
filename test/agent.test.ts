@@ -399,5 +399,14 @@ describe("prompt", () => {
     expect(some).not.toContain("get_outline first");
     expect(some).toContain("becomes native Word formatting");
     expect(buildSystemPrompt("Word", false, ["insert_content"])).not.toContain("native Word");
+    const slides = buildSystemPrompt("PowerPoint", true, [
+      "read_slide",
+      "set_shape_text",
+      "list_layouts",
+      "add_slides",
+    ]);
+    expect(slides).toContain("call read_slide to get its shape ids");
+    expect(slides).toContain("in a single add_slides call");
+    expect(slides).not.toContain("get_outline");
   });
 });

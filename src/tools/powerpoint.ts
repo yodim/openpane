@@ -8,10 +8,18 @@ import {
   ToolArgumentError,
   clip,
   defineTool,
+  optionalBoolean,
   requireInteger,
   requireString,
 } from "./common";
 import { SlideParagraph, layoutSlideText, parseSlideText } from "./slideText";
+import {
+  SEARCH_OPTION_PROPERTIES,
+  SearchOptions,
+  findMatches,
+  parseSearchOptions,
+  parseSearchText,
+} from "./textSearch";
 
 export type PowerPointRun = <T>(
   batch: (context: PowerPoint.RequestContext) => Promise<T>
@@ -481,6 +489,170 @@ function parseShapeId(raw: Record<string, unknown>): string {
   return requireString(raw, "shapeId").trim();
 }
 
+const ALIGNMENTS = {
+  left: "Left",
+  center: "Center",
+  right: "Right",
+  justify: "Justify",
+} as const;
+type Alignment = keyof typeof ALIGNMENTS;
+
+interface ShapeTextFormat {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  /** Points. */
+  size?: number;
+  /** "#RRGGBB". */
+  color?: string;
+  font?: string;
+  align?: Alignment;
+}
+
+function parseNumber(raw: Record<string, unknown>, key: string, min: number, max: number): number {
+  const value = raw[key];
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
+    throw new ToolArgumentError(`"${key}" must be a number from ${min} to ${max}.`);
+  }
+  return value;
+}
+
+const has = (raw: Record<string, unknown>, key: string) =>
+  raw[key] !== undefined && raw[key] !== null;
+
+function parseShapeTextFormat(raw: Record<string, unknown>): ShapeTextFormat {
+  const format: ShapeTextFormat = {};
+  for (const key of ["bold", "italic", "underline"] as const) {
+    if (has(raw, key)) format[key] = optionalBoolean(raw, key, false);
+  }
+  if (has(raw, "size")) format.size = parseNumber(raw, "size", 1, 400);
+  if (has(raw, "color")) {
+    const color = requireString(raw, "color");
+    if (!/^#[0-9a-f]{6}$/i.test(color)) {
+      throw new ToolArgumentError('"color" must be a hex colour such as "#C00000".');
+    }
+    format.color = color.toUpperCase();
+  }
+  if (has(raw, "font")) {
+    const font = requireString(raw, "font").trim();
+    if (font.length > 64) throw new ToolArgumentError('"font" must be a font name.');
+    format.font = font;
+  }
+  if (has(raw, "align")) {
+    const align = requireString(raw, "align").toLowerCase();
+    if (!(align in ALIGNMENTS)) {
+      throw new ToolArgumentError(`"align" must be one of ${Object.keys(ALIGNMENTS).join(", ")}.`);
+    }
+    format.align = align as Alignment;
+  }
+  if (Object.keys(format).length === 0) {
+    throw new ToolArgumentError("Give at least one format to apply.");
+  }
+  return format;
+}
+
+function describeShapeFormat(format: ShapeTextFormat): string {
+  const parts: string[] = [];
+  const flag = (value: boolean | undefined, name: string) => {
+    if (value !== undefined) parts.push(value ? name : `not ${name}`);
+  };
+  flag(format.bold, "bold");
+  flag(format.italic, "italic");
+  flag(format.underline, "underlined");
+  if (format.size !== undefined) parts.push(`${format.size} pt`);
+  if (format.color) parts.push(`colour ${format.color}`);
+  if (format.font) parts.push(`font ${format.font}`);
+  if (format.align) parts.push(format.align === "center" ? "centred" : `aligned ${format.align}`);
+  return parts.join(", ");
+}
+
+function applyShapeFormat(range: PowerPoint.TextRange, format: ShapeTextFormat): void {
+  const font = range.font;
+  if (format.bold !== undefined) font.bold = format.bold;
+  if (format.italic !== undefined) font.italic = format.italic;
+  if (format.underline !== undefined) font.underline = format.underline ? "Single" : "None";
+  if (format.size !== undefined) font.size = format.size;
+  if (format.color) font.color = format.color;
+  if (format.font) font.name = format.font;
+  if (format.align) range.paragraphFormat.horizontalAlignment = ALIGNMENTS[format.align];
+}
+
+interface ShapeTextTarget extends SearchOptions {
+  slideIndex: number;
+  shapeId: string;
+  /** A text inside the shape; the whole text when absent. */
+  find?: string;
+  occurrence?: number;
+}
+
+function parseShapeTextTarget(raw: Record<string, unknown>): ShapeTextTarget {
+  const target = {
+    slideIndex: requireInteger(raw, "slideIndex", 1),
+    shapeId: parseShapeId(raw),
+    ...parseSearchOptions(raw),
+  };
+  if (!has(raw, "find")) {
+    if (has(raw, "occurrence")) throw new ToolArgumentError('"occurrence" needs "find".');
+    return target;
+  }
+  return {
+    ...target,
+    find: parseSearchText(raw, "find"),
+    ...(has(raw, "occurrence") ? { occurrence: requireInteger(raw, "occurrence", 1) } : {}),
+  };
+}
+
+/** The text ranges a format applies to, with a label for the confirmation card. */
+async function resolveShapeText(
+  context: PowerPoint.RequestContext,
+  target: ShapeTextTarget
+): Promise<{ ranges: PowerPoint.TextRange[]; label: string; text: string }> {
+  const { shape, label } = await loadShape(context, target.slideIndex, target.shapeId);
+  let range: PowerPoint.TextRange;
+  try {
+    range = shape.textFrame.textRange;
+    range.load("text");
+    await context.sync();
+  } catch {
+    throw new Error(`${label} cannot hold text.`);
+  }
+  const text = range.text;
+  if (target.find === undefined) return { ranges: [range], label, text: plainText(text) };
+  const matches = findMatches(text, target.find, target);
+  if (matches.length === 0) throw new Error(`${label} does not contain "${target.find}".`);
+  let picked = matches;
+  let where = matches.length === 1 ? "" : ` (all ${matches.length} occurrences)`;
+  if (target.occurrence !== undefined) {
+    const match = matches[target.occurrence - 1];
+    if (!match) {
+      throw new Error(
+        `${label} contains "${target.find}" ${plural(matches.length, "time")}, not ${target.occurrence}.`
+      );
+    }
+    picked = [match];
+    where = ` (occurrence ${target.occurrence})`;
+  }
+  return {
+    ranges: picked.map((match) => range.getSubstring(match.start, match.end - match.start)),
+    label: `${label}, "${target.find}"${where}`,
+    text: target.find,
+  };
+}
+
+const BOX_LIMIT = 5000;
+const DEFAULT_BOX = { left: 60, top: 120, width: 600, height: 200 };
+
+function parseBoxGeometry(raw: Record<string, unknown>): typeof DEFAULT_BOX {
+  const box = { ...DEFAULT_BOX };
+  for (const key of ["left", "top"] as const) {
+    if (has(raw, key)) box[key] = parseNumber(raw, key, 0, BOX_LIMIT);
+  }
+  for (const key of ["width", "height"] as const) {
+    if (has(raw, key)) box[key] = parseNumber(raw, key, 1, BOX_LIMIT);
+  }
+  return box;
+}
+
 interface TextBoxStyle {
   geometry: { left: number; top: number; width: number; height: number };
   size: number;
@@ -728,43 +900,108 @@ export function createPowerPointTools(
       }),
   });
 
-  const addTextBox = defineTool<{ slideIndex: number; text: string; paragraphs: SlideParagraph[] }>(
-    {
-      name: "add_text_box",
-      description: `Adds a text box to a slide. ${SLIDE_NUMBERS} ${SLIDE_TEXT_HELP}`,
-      parameters: {
-        type: "object",
-        properties: {
-          slideIndex: SLIDE_INDEX,
-          text: { type: "string", description: "Text of the new text box." },
-        },
-        required: ["slideIndex", "text"],
-        additionalProperties: false,
+  const addTextBox = defineTool<{
+    slideIndex: number;
+    text: string;
+    paragraphs: SlideParagraph[];
+    box: typeof DEFAULT_BOX;
+  }>({
+    name: "add_text_box",
+    description: `Adds a text box to a slide, for text that has no placeholder (a note, a label, a callout). Position and size are in points from the top-left corner of the slide; read_slide shows where the other shapes are. ${SLIDE_NUMBERS} ${SLIDE_TEXT_HELP}`,
+    parameters: {
+      type: "object",
+      properties: {
+        slideIndex: SLIDE_INDEX,
+        text: { type: "string", description: "Text of the new text box." },
+        left: { type: "number", minimum: 0, description: `Default ${DEFAULT_BOX.left}.` },
+        top: { type: "number", minimum: 0, description: `Default ${DEFAULT_BOX.top}.` },
+        width: { type: "number", minimum: 1, description: `Default ${DEFAULT_BOX.width}.` },
+        height: { type: "number", minimum: 1, description: `Default ${DEFAULT_BOX.height}.` },
       },
-      kind: "write",
-      requires: PPT_1_4,
-      parse: (raw) => {
-        const parsed = parseText(raw, "text");
-        if (parsed.paragraphs.length === 0)
-          throw new ToolArgumentError('"text" must not be empty.');
-        return { slideIndex: requireInteger(raw, "slideIndex", 1), ...parsed };
-      },
-      preview: ({ slideIndex, text }) => ({
-        action: "Add text box",
-        target: `Slide ${slideIndex}`,
-        content: clip(text),
+      required: ["slideIndex", "text"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: PPT_1_4,
+    parse: (raw) => {
+      const parsed = parseText(raw, "text");
+      if (parsed.paragraphs.length === 0) throw new ToolArgumentError('"text" must not be empty.');
+      return {
+        slideIndex: requireInteger(raw, "slideIndex", 1),
+        ...parsed,
+        box: parseBoxGeometry(raw),
+      };
+    },
+    preview: ({ slideIndex, text, box }) => ({
+      action: "Add text box",
+      target: `Slide ${slideIndex}, at left ${box.left}, top ${box.top} (${box.width} × ${box.height} pt)`,
+      content: clip(text),
+    }),
+    execute: ({ slideIndex, paragraphs, box }) =>
+      run(async (context) => {
+        const slide = pickSlide(await loadSlides(context), slideIndex);
+        const shape = slide.shapes.addTextBox("", box);
+        await writeShapeText(context, shape.textFrame.textRange, paragraphs, features);
+        shape.load("id");
+        await context.sync();
+        return { added: true, slideIndex, shapeId: shape.id };
       }),
-      execute: ({ slideIndex, paragraphs }) =>
-        run(async (context) => {
-          const slide = pickSlide(await loadSlides(context), slideIndex);
-          const box = slide.shapes.addTextBox("", { left: 60, top: 120, width: 600, height: 200 });
-          await writeShapeText(context, box.textFrame.textRange, paragraphs, features);
-          box.load("id");
-          await context.sync();
-          return { added: true, slideIndex, shapeId: box.id };
-        }),
-    }
-  );
+  });
+
+  const formatShapeText = defineTool<{ target: ShapeTextTarget; format: ShapeTextFormat }>({
+    name: "format_shape_text",
+    description: `Formats the text of a shape: all of it, or a text inside it (every occurrence, or one with occurrence). Sets bold, italic, underline, size in points, colour, font and paragraph alignment; only the formats given change. ${SLIDE_NUMBERS} Leave the template's formatting alone unless the user asks for a change.`,
+    parameters: {
+      type: "object",
+      properties: {
+        slideIndex: SLIDE_INDEX,
+        shapeId: SHAPE_ID,
+        find: {
+          type: "string",
+          description: "Text to format, within one paragraph (default: all the text).",
+        },
+        occurrence: {
+          type: "integer",
+          minimum: 1,
+          description: "Only this occurrence of the text, counted from the start (default: all).",
+        },
+        ...SEARCH_OPTION_PROPERTIES,
+        bold: { type: "boolean" },
+        italic: { type: "boolean" },
+        underline: { type: "boolean" },
+        size: { type: "number", minimum: 1, maximum: 400, description: "Font size in points." },
+        color: { type: "string", description: 'Font colour as "#RRGGBB".' },
+        font: { type: "string", description: "Font name." },
+        align: {
+          type: "string",
+          enum: Object.keys(ALIGNMENTS),
+          description: "Alignment of the paragraphs that contain the text.",
+        },
+      },
+      required: ["slideIndex", "shapeId"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: PPT_1_4,
+    parse: (raw) => ({ target: parseShapeTextTarget(raw), format: parseShapeTextFormat(raw) }),
+    preview: ({ target, format }) =>
+      run(async (context) => {
+        const { label, text } = await resolveShapeText(context, target);
+        return {
+          action: "Format text",
+          target: label,
+          content: describeShapeFormat(format),
+          ...(target.find === undefined && text.trim() !== "" ? { current: clip(text, 1000) } : {}),
+        };
+      }),
+    execute: ({ target, format }) =>
+      run(async (context) => {
+        const { ranges, label } = await resolveShapeText(context, target);
+        for (const range of ranges) applyShapeFormat(range, format);
+        await context.sync();
+        return { formatted: label, format: describeShapeFormat(format) };
+      }),
+  });
 
   const listLayouts = defineTool<Record<string, never>>({
     name: "list_layouts",
@@ -947,6 +1184,7 @@ export function createPowerPointTools(
     addSlides,
     addTextBox,
     setShapeText,
+    formatShapeText,
     deleteShape,
     deleteSlides,
   ];

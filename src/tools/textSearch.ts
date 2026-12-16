@@ -1,5 +1,7 @@
 /** Plain-text search used to locate passages, with the options of Word's Find. */
 
+import { ToolArgumentError, optionalBoolean, requireString } from "./common";
+
 export interface SearchOptions {
   matchCase: boolean;
   wholeWord: boolean;
@@ -55,4 +57,33 @@ export function matchContext(
 /** Escapes a literal search text for Word's Find, where ^ starts a special code such as ^p. */
 export function toWordSearchText(query: string): string {
   return query.replace(/\^/g, "^^");
+}
+
+export const SEARCH_OPTION_PROPERTIES = {
+  matchCase: {
+    type: "boolean",
+    description: "Match upper and lower case exactly (default false).",
+  },
+  wholeWord: {
+    type: "boolean",
+    description: "Match whole words only, not parts of longer words (default false).",
+  },
+};
+
+export function parseSearchText(raw: Record<string, unknown>, key: string): string {
+  const text = requireString(raw, key);
+  if (text.length > MAX_SEARCH_LENGTH) {
+    throw new ToolArgumentError(`"${key}" must be at most ${MAX_SEARCH_LENGTH} characters.`);
+  }
+  if (/[\r\n]/.test(text)) {
+    throw new ToolArgumentError(`"${key}" must be text within one paragraph (no line breaks).`);
+  }
+  return text;
+}
+
+export function parseSearchOptions(raw: Record<string, unknown>): SearchOptions {
+  return {
+    matchCase: optionalBoolean(raw, "matchCase", false),
+    wholeWord: optionalBoolean(raw, "wholeWord", false),
+  };
 }

@@ -16,6 +16,14 @@ const TOOL_GUIDANCE: Array<{ tools: string[]; text: string }> = [
     tools: ["insert_content"],
     text: "Write document content in Markdown (headings, lists, tables, bold, italic, links): it becomes native Word formatting. Do not repeat the written content in your reply; say briefly what you changed.",
   },
+  {
+    tools: ["read_slide", "set_shape_text"],
+    text: "Before changing a slide, call read_slide to get its shape ids, then edit the existing title and body with set_shape_text rather than adding text boxes over them.",
+  },
+  {
+    tools: ["list_layouts", "add_slides"],
+    text: "To add slides, call list_layouts once, then add every new slide in a single add_slides call, choosing for each the layout that fits it, so the slides keep the template's look. Keep slide text short: a title and a few bullets.",
+  },
 ];
 
 export function buildSystemPrompt(

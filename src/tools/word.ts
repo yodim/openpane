@@ -16,9 +16,12 @@ import {
 import { MarkdownBlock, isInlineContent, parseMarkdown } from "./markdown";
 import {
   MAX_SEARCH_LENGTH,
+  SEARCH_OPTION_PROPERTIES,
   SearchOptions,
   findMatches,
   matchContext,
+  parseSearchOptions,
+  parseSearchText,
   toWordSearchText,
 } from "./textSearch";
 import { WriteAnchor, writeBlocks, writeInline } from "./wordWriter";
@@ -199,35 +202,6 @@ function joinText(paragraphs: Word.Paragraph[]): string {
 }
 
 const MAX_SEARCH_RESULTS = 50;
-
-const SEARCH_OPTION_PROPERTIES = {
-  matchCase: {
-    type: "boolean",
-    description: "Match upper and lower case exactly (default false).",
-  },
-  wholeWord: {
-    type: "boolean",
-    description: "Match whole words only, not parts of longer words (default false).",
-  },
-};
-
-function parseSearchText(raw: Record<string, unknown>, key: string): string {
-  const text = requireString(raw, key);
-  if (text.length > MAX_SEARCH_LENGTH) {
-    throw new ToolArgumentError(`"${key}" must be at most ${MAX_SEARCH_LENGTH} characters.`);
-  }
-  if (/[\r\n]/.test(text)) {
-    throw new ToolArgumentError(`"${key}" must be text within one paragraph (no line breaks).`);
-  }
-  return text;
-}
-
-function parseSearchOptions(raw: Record<string, unknown>): SearchOptions {
-  return {
-    matchCase: optionalBoolean(raw, "matchCase", false),
-    wholeWord: optionalBoolean(raw, "wholeWord", false),
-  };
-}
 
 /** Runs Word's Find on the body and loads the matches. */
 async function searchBody(
