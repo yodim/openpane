@@ -1,0 +1,32 @@
+@echo off
+rem Removes OpenPane installed by Install-OpenPane.cmd for the current Windows user.
+rem It deletes only the registry value named after the id in its own manifest, so other
+rem add-ins (including a development copy of OpenPane) are left alone.
+setlocal
+set "TARGET_DIR=%LOCALAPPDATA%\OpenPane"
+set "MANIFEST=%LOCALAPPDATA%\OpenPane\manifest.xml"
+
+if not exist "%MANIFEST%" goto notinstalled
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; $id = ([xml](Get-Content -Raw $env:MANIFEST)).OfficeApp.Id; if (-not $id) { throw 'The manifest has no add-in id.' }; $key = 'HKCU:\Software\Microsoft\Office\16.0\WEF\Developer'; if (Test-Path $key) { Remove-ItemProperty -Path $key -Name $id -ErrorAction SilentlyContinue }"
+if errorlevel 1 goto failed
+
+rmdir /s /q "%TARGET_DIR%"
+echo OpenPane is removed.
+echo Restart Word, Excel and PowerPoint to remove the button from the Home tab.
+echo.
+pause
+exit /b 0
+
+:notinstalled
+echo OpenPane is not installed for this Windows user.
+echo.
+pause
+exit /b 0
+
+:failed
+echo.
+echo OpenPane could not be removed.
+echo.
+pause
+exit /b 1

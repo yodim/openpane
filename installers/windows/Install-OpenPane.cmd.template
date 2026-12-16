@@ -1,0 +1,33 @@
+@echo off
+rem Installs OpenPane for Word, Excel and PowerPoint for the current Windows user.
+rem It downloads the add-in manifest into %LOCALAPPDATA%\OpenPane and registers it under
+rem HKCU\Software\Microsoft\Office\16.0\WEF\Developer, the documented registry location for
+rem loading add-ins. No administrator rights are needed. Uninstall-OpenPane.cmd removes it.
+setlocal
+set "MANIFEST_URL={{MANIFEST_URL}}"
+set "TARGET_DIR=%LOCALAPPDATA%\OpenPane"
+set "MANIFEST=%LOCALAPPDATA%\OpenPane\manifest.xml"
+
+echo Installing OpenPane for Word, Excel and PowerPoint...
+echo.
+if not exist "%TARGET_DIR%" mkdir "%TARGET_DIR%"
+if not exist "%TARGET_DIR%" goto failed
+
+powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "$ErrorActionPreference = 'Stop'; [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12; Invoke-WebRequest -UseBasicParsing -Uri $env:MANIFEST_URL -OutFile $env:MANIFEST; $id = ([xml](Get-Content -Raw $env:MANIFEST)).OfficeApp.Id; if (-not $id) { throw 'The manifest has no add-in id.' }; $key = 'HKCU:\Software\Microsoft\Office\16.0\WEF\Developer'; if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }; New-ItemProperty -Path $key -Name $id -Value $env:MANIFEST -PropertyType String -Force | Out-Null"
+if errorlevel 1 goto failed
+
+echo OpenPane is installed.
+echo.
+echo Close Word, Excel and PowerPoint if they are open, start them again,
+echo then click OpenPane on the Home tab.
+echo.
+pause
+exit /b 0
+
+:failed
+echo.
+echo The installation did not complete. Check your internet connection and try again.
+echo The add-in manifest is downloaded from %MANIFEST_URL%
+echo.
+pause
+exit /b 1

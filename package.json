@@ -22,6 +22,7 @@
     "config:dev": "node scripts/config-dev.js",
     "manifest": "node manifests/generate.js",
     "manifest:dev": "node manifests/generate.js dev",
+    "installer:windows": "node installers/windows/generate.js",
     "lint": "office-addin-lint check",
     "lint:fix": "office-addin-lint fix",
     "prettier": "office-addin-lint prettier",

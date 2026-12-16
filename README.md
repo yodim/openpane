@@ -41,7 +41,14 @@ pane is served from and which manifest points to it.
 2. Add it to Office:
    - **Office on the web**: open a document, go to **Home > Add-ins > More Add-ins > My Add-ins >
      Upload My Add-in** and select `manifest.xml`.
-   - **Windows desktop**: put `manifest.xml` in a shared network folder, add that folder under
+   - **Windows desktop**: download
+     [Install-OpenPane.cmd](https://github.com/yodim/openpane/releases/latest/download/Install-OpenPane.cmd)
+     and double-click it. It registers OpenPane for Word, Excel and PowerPoint for your Windows user,
+     without administrator rights. Windows may warn that the file comes from the internet; on the
+     SmartScreen screen choose **More info > Run anyway**. Restart the apps afterwards.
+     [Uninstall-OpenPane.cmd](https://github.com/yodim/openpane/releases/latest/download/Uninstall-OpenPane.cmd)
+     removes it. If your organisation blocks this, use the shared folder method below or ask your administrator.
+   - **Windows desktop, shared folder**: put `manifest.xml` in a shared network folder, add that folder under
      **File > Options > Trust Center > Trust Center Settings > Trusted Add-in Catalogs** (tick
      "Show in Menu"), restart the app, then pick it under **Home > Add-ins > More Add-ins > Shared Folder**.
    - **Mac**: copy `manifest.xml` to `~/Library/Containers/com.microsoft.Word/Data/Documents/wef/`
@@ -171,6 +178,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 | `npm run validate` | Generates the dev manifest and validates it |
 | `npm run config:dev` | Writes `public/config.json` from `.env.local` |
 | `npm run manifest` | Generates a manifest for a target |
+| `npm run installer:windows` | Generates the Windows install and uninstall scripts for a hosted manifest URL |
 
 ## Project layout
 
@@ -183,6 +191,7 @@ src/
   tools/      Excel, Word and PowerPoint tools
   host/       host detection and tool selection
 manifests/    manifest template and generator
+installers/   Windows install and uninstall script templates and generator
 test/         unit tests, mock gateway and Office fakes
 ```
 
