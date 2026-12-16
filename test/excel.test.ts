@@ -18,6 +18,9 @@ describe("Excel tools", () => {
         "delete_cells",
         "clear_range",
         "format_range",
+        "create_table",
+        "sort_range",
+        "filter_table",
         "add_sheet",
         "rename_sheet",
         "delete_sheet",
@@ -477,6 +480,149 @@ describe("Excel tools", () => {
     expect(() => format.parse({ address: "A1", horizontalAlignment: "justify" })).toThrow(
       /left, center, right/
     );
+  });
+
+  it("turns a range into a named, styled table", async () => {
+    const excel = createFakeExcel();
+    const sheet = excel.sheets[1];
+    sheet.set("A1:C3", [
+      ["Region", "Q1", "Q2"],
+      ["North", 10, 20],
+      ["South", 30, 5],
+    ]);
+    const { tools } = createExcelToolset(excel.run);
+    const create = byName(tools, "create_table");
+    const args = create.parse({ address: "Data!A1:C3", name: "Sales", style: "TableStyleLight9" });
+    expect(await create.preview!(args)).toEqual({
+      action: "Create table",
+      target: "Data!A1:C3",
+      content: 'Table "Sales", first row as column names, style TableStyleLight9',
+    });
+    expect(await create.execute(args)).toEqual({
+      table: "Sales",
+      address: "Data!A1:C3",
+      columns: ["Region", "Q1", "Q2"],
+    });
+    expect(excel.book.tables[0].style).toBe("TableStyleLight9");
+    await expect(
+      call(tools, "create_table", { address: "Data!E1:F2", name: "sales" })
+    ).rejects.toThrow(/already exists/);
+    sheet.set("E1:F2", [
+      [1, 2],
+      [3, 4],
+    ]);
+    expect(await call(tools, "create_table", { address: "Data!E1:F2", hasHeaders: false })).toEqual(
+      {
+        table: "Table2",
+        address: "Data!E1:F3",
+        columns: ["Column1", "Column2"],
+      }
+    );
+    for (const name of ["2023", "A1", "R1", "my table", "Sales-2"]) {
+      expect(() => create.parse({ address: "A1:B2", name })).toThrow(/must start with a letter/);
+    }
+    expect(() => create.parse({ address: "A1:B2", style: "Fancy" })).toThrow(
+      /built-in table style/
+    );
+  });
+
+  it("sorts a table or a range by named or lettered columns", async () => {
+    const excel = createFakeExcel();
+    const sheet = excel.sheets[0];
+    sheet.set("A1:C4", [
+      ["Region", "Q1", "Q2"],
+      ["North", 10, 20],
+      ["South", 30, 5],
+      ["East", 10, 7],
+    ]);
+    const { tools } = createExcelToolset(excel.run);
+    const sort = byName(tools, "sort_range");
+    const byHeader = sort.parse({
+      address: "A1:C4",
+      by: [{ column: "q1", descending: true }, { column: "Region" }],
+    });
+    expect(await sort.preview!(byHeader)).toEqual({
+      action: "Sort rows",
+      target: "Sheet1!A1:C4 (first row kept as headers)",
+      content: "q1 descending, then Region ascending",
+    });
+    expect(await sort.execute(byHeader)).toEqual({
+      sorted: "Sheet1!A1:C4 (first row kept as headers)",
+      by: "q1 descending, then Region ascending",
+    });
+    expect(sheet.getRange("A1:A4").values.flat()).toEqual(["Region", "South", "East", "North"]);
+
+    await call(tools, "sort_range", { address: "A2:C4", hasHeaders: false, by: [{ column: "C" }] });
+    expect(sheet.getRange("C2:C4").values.flat()).toEqual([5, 7, 20]);
+    await expect(
+      call(tools, "sort_range", { address: "A2:C4", hasHeaders: false, by: [{ column: "Q1" }] })
+    ).rejects.toThrow(/Without a header row/);
+    await expect(
+      call(tools, "sort_range", { address: "A1:C4", by: [{ column: "F" }] })
+    ).rejects.toThrow(/Column F is outside Sheet1!A1:C4/);
+
+    sheet.tables.add("A1:C4", true).name = "Sales";
+    expect(await call(tools, "sort_range", { table: "sales", by: [{ column: "Region" }] })).toEqual(
+      {
+        sorted: 'Table "Sales"',
+        by: "Region ascending",
+      }
+    );
+    expect(sheet.getRange("A2:A4").values.flat()).toEqual(["East", "North", "South"]);
+    await expect(
+      call(tools, "sort_range", { table: "Sales", by: [{ column: "Q3" }] })
+    ).rejects.toThrow(/Table "Sales" has no column "Q3". Columns: "Region", "Q1", "Q2"/);
+    expect(() => sort.parse({ table: "Sales", address: "A1", by: [{ column: "Q1" }] })).toThrow(
+      /either "table" or "address"/
+    );
+    expect(() => sort.parse({ table: "Sales", by: [] })).toThrow(/1 to 3 columns/);
+  });
+
+  it("filters a table by values or criteria and clears filters", async () => {
+    const excel = createFakeExcel();
+    const sheet = excel.sheets[0];
+    sheet.set("A1:B3", [
+      ["Region", "Sales"],
+      ["North", 10],
+      ["South", 30],
+    ]);
+    const table = sheet.tables.add("A1:B3", true);
+    table.name = "Sales";
+    const { tools } = createExcelToolset(excel.run);
+    const filter = byName(tools, "filter_table");
+    const byValues = filter.parse({ table: "Sales", column: "region", values: ["North"] });
+    expect(await filter.preview!(byValues)).toEqual({
+      action: "Filter table",
+      target: 'Table "Sales", column "region"',
+      content: "Show only rows with: North",
+    });
+    expect(await filter.execute(byValues)).toEqual({
+      table: "Sales",
+      column: "region",
+      filter: "Show only rows with: North",
+    });
+    await call(tools, "filter_table", {
+      table: "Sales",
+      column: "Sales",
+      criteria: ">5",
+      criteria2: "<20",
+      join: "and",
+    });
+    expect(table.filters).toEqual({
+      Region: { values: ["North"] },
+      Sales: { criteria1: ">5", criteria2: "<20", operator: "And" },
+    });
+    await call(tools, "filter_table", { table: "Sales", column: "Region", clear: true });
+    expect(Object.keys(table.filters)).toEqual(["Sales"]);
+    expect(await call(tools, "filter_table", { table: "Sales", clear: true })).toEqual({
+      cleared: 'all filters of table "Sales"',
+    });
+    expect(table.filters).toEqual({});
+    await expect(call(tools, "filter_table", { table: "Nope", clear: true })).rejects.toThrow(
+      /no table named "Nope". Tables: "Sales"/
+    );
+    expect(() => filter.parse({ table: "Sales", column: "Region" })).toThrow(/exactly one of/);
+    expect(() => filter.parse({ table: "Sales", values: ["x"] })).toThrow(/"column" is needed/);
   });
 
   it("surfaces Office errors such as a missing sheet", async () => {

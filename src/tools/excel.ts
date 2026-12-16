@@ -6,6 +6,7 @@ import {
   SHEET_ROWS,
   boxCells,
   cellName,
+  columnIndex,
   formatA1,
   intersect,
   parseA1,
@@ -434,6 +435,157 @@ function applyCellFormat(range: Excel.Range, format: CellFormat): void {
     }
   }
   if (format.columnWidth !== undefined) style.columnWidth = format.columnWidth;
+}
+
+const TABLE_NAME = /^[A-Za-z_\\][A-Za-z0-9_.]{0,254}$/;
+const TABLE_STYLE = /^TableStyle(Light|Medium|Dark)\d{1,2}$/;
+const MAX_SORT_KEYS = 3;
+
+/** Loads the workbook's tables and finds one by name (case ignored). */
+async function findTable(context: Excel.RequestContext, name: string): Promise<Excel.Table> {
+  const tables = context.workbook.tables;
+  tables.load("items/name");
+  await context.sync();
+  const table = tables.items.find((item) => item.name.toLowerCase() === name.trim().toLowerCase());
+  if (!table) {
+    const names = tables.items.map((item) => `"${item.name}"`).join(", ");
+    throw new Error(`There is no table named "${name}". Tables: ${names || "none"}.`);
+  }
+  return table;
+}
+
+/** Index of a column by header name (case ignored). */
+function headerIndex(headers: string[], name: string, where: string): number {
+  const index = headers.findIndex(
+    (header) => header.trim().toLowerCase() === name.trim().toLowerCase()
+  );
+  if (index === -1) {
+    throw new Error(
+      `${where} has no column "${name}". Columns: ${headers.map((h) => `"${h}"`).join(", ")}.`
+    );
+  }
+  return index;
+}
+
+interface SortKey {
+  column: string;
+  descending: boolean;
+}
+
+function parseSortKeys(raw: Record<string, unknown>): SortKey[] {
+  const by = raw.by;
+  if (!Array.isArray(by) || by.length === 0 || by.length > MAX_SORT_KEYS) {
+    throw new ToolArgumentError(`"by" must list 1 to ${MAX_SORT_KEYS} columns to sort by.`);
+  }
+  return by.map((item, index) => {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new ToolArgumentError(`by[${index}] must be an object.`);
+    }
+    const entry = item as Record<string, unknown>;
+    return {
+      column: requireString(entry, "column").trim(),
+      descending: optionalBoolean(entry, "descending", false),
+    };
+  });
+}
+
+function describeSort(keys: SortKey[]): string {
+  return keys
+    .map((key) => `${key.column} ${key.descending ? "descending" : "ascending"}`)
+    .join(", then ");
+}
+
+/** Where to sort: a range (with or without a header row) or a table. */
+type SortTarget =
+  { kind: "range"; address: string; hasHeaders: boolean } | { kind: "table"; table: string };
+
+/** Resolves sort keys to column offsets, reading the header row when columns are named. */
+async function resolveSort(
+  context: Excel.RequestContext,
+  target: SortTarget,
+  keys: SortKey[]
+): Promise<{
+  fields: Excel.SortField[];
+  label: string;
+  apply: (fields: Excel.SortField[]) => void;
+}> {
+  if (target.kind === "table") {
+    const table = await findTable(context, target.table);
+    const columns = table.columns;
+    columns.load("items/name");
+    await context.sync();
+    const headers = columns.items.map((column) => column.name);
+    const fields = keys.map((key) => ({
+      key: headerIndex(headers, key.column, `Table "${table.name}"`),
+      ascending: !key.descending,
+    }));
+    return { fields, label: `Table "${table.name}"`, apply: (f) => table.sort.apply(f) };
+  }
+  const range = getRange(context, target.address);
+  range.load("address,columnIndex,columnCount");
+  await context.sync();
+  let headers: string[] | undefined;
+  if (target.hasHeaders) {
+    const header = range.getRow(0);
+    header.load("values");
+    await context.sync();
+    headers = header.values[0].map(String);
+  }
+  const fields = keys.map((key) => {
+    if (
+      /^[A-Za-z]{1,3}$/.test(key.column) &&
+      !headers?.some((h) => h.trim().toLowerCase() === key.column.toLowerCase())
+    ) {
+      const offset = columnIndex(key.column) - range.columnIndex;
+      if (offset < 0 || offset >= range.columnCount) {
+        throw new Error(`Column ${key.column.toUpperCase()} is outside ${range.address}.`);
+      }
+      return { key: offset, ascending: !key.descending };
+    }
+    if (!headers) {
+      throw new Error(`Without a header row, give columns by letter, such as "C".`);
+    }
+    return { key: headerIndex(headers, key.column, range.address), ascending: !key.descending };
+  });
+  return {
+    fields,
+    label: `${range.address}${target.hasHeaders ? " (first row kept as headers)" : ""}`,
+    apply: (f) => range.sort.apply(f, false, target.hasHeaders, "Rows"),
+  };
+}
+
+type FilterAction =
+  | { kind: "values"; values: string[] }
+  | { kind: "criteria"; criteria1: string; criteria2?: string; join: "and" | "or" }
+  | { kind: "clear" };
+
+function parseFilterAction(raw: Record<string, unknown>): FilterAction {
+  const given = ["values", "criteria", "clear"].filter(
+    (key) => present(raw, key) && raw[key] !== false
+  );
+  if (given.length !== 1) {
+    throw new ToolArgumentError('Give exactly one of "values", "criteria" or "clear".');
+  }
+  if (given[0] === "clear") return { kind: "clear" };
+  if (given[0] === "values") {
+    const values = raw.values;
+    if (!Array.isArray(values) || values.length === 0 || values.length > 500) {
+      throw new ToolArgumentError('"values" must list 1 to 500 values to keep.');
+    }
+    return { kind: "values", values: values.map((value) => String(value)) };
+  }
+  const criteria1 = requireString(raw, "criteria").trim();
+  const criteria2 = present(raw, "criteria2") ? requireString(raw, "criteria2").trim() : undefined;
+  const join = present(raw, "join") ? parseChoice(raw, "join", ["and", "or"] as const) : "and";
+  return { kind: "criteria", criteria1, ...(criteria2 ? { criteria2 } : {}), join };
+}
+
+function describeFilter(action: FilterAction): string {
+  if (action.kind === "clear") return "Remove the filter";
+  if (action.kind === "values") return `Show only rows with: ${action.values.join(", ")}`;
+  return `Show only rows where ${action.criteria1}${
+    action.criteria2 ? ` ${action.join} ${action.criteria2}` : ""
+  }`;
 }
 
 export function valuesToTsv(values: CellValue[][]): string {
@@ -969,6 +1121,236 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
       }),
   });
 
+  const createTable = defineTool<{
+    address: string;
+    hasHeaders: boolean;
+    name?: string;
+    style?: string;
+  }>({
+    name: "create_table",
+    description:
+      "Turns a range into an Excel table, with filter buttons, banded rows and a name that formulas can use. The first row holds the column names unless hasHeaders is false.",
+    parameters: {
+      type: "object",
+      properties: {
+        address: { type: "string", description: 'A1-style address, e.g. "Sheet1!A1:D50".' },
+        hasHeaders: {
+          type: "boolean",
+          description: "The first row holds column names (default true).",
+        },
+        name: {
+          type: "string",
+          description: 'Table name, e.g. "Sales" (letters, digits, _ and .).',
+        },
+        style: {
+          type: "string",
+          description: 'Built-in style such as "TableStyleMedium2" or "TableStyleLight9".',
+        },
+      },
+      required: ["address"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: EXCEL_1_2,
+    parse: (raw) => {
+      const name = present(raw, "name") ? requireString(raw, "name").trim() : undefined;
+      if (
+        name !== undefined &&
+        (!TABLE_NAME.test(name) || parseA1(name) || /^[rRcC]\d*$/.test(name))
+      ) {
+        throw new ToolArgumentError(
+          `"name" must start with a letter or _, use only letters, digits, _ and ., and not look like a cell address.`
+        );
+      }
+      const style = present(raw, "style") ? requireString(raw, "style").trim() : undefined;
+      if (style !== undefined && !TABLE_STYLE.test(style)) {
+        throw new ToolArgumentError(
+          '"style" must be a built-in table style such as "TableStyleMedium2".'
+        );
+      }
+      return {
+        address: requireString(raw, "address"),
+        hasHeaders: optionalBoolean(raw, "hasHeaders", true),
+        ...(name ? { name } : {}),
+        ...(style ? { style } : {}),
+      };
+    },
+    preview: ({ address, hasHeaders, name, style }) => ({
+      action: "Create table",
+      target: address,
+      content: [
+        name ? `Table "${name}"` : "New table",
+        hasHeaders ? "first row as column names" : "column names added above the data",
+        style ? `style ${style}` : "",
+      ]
+        .filter(Boolean)
+        .join(", "),
+    }),
+    execute: ({ address, hasHeaders, name, style }) =>
+      run(async (context) => {
+        if (name) {
+          const tables = context.workbook.tables;
+          tables.load("items/name");
+          await context.sync();
+          if (tables.items.some((item) => item.name.toLowerCase() === name.toLowerCase())) {
+            throw new Error(`A table named "${name}" already exists.`);
+          }
+        }
+        const { sheet, range } = splitAddress(address);
+        const worksheet = sheet
+          ? context.workbook.worksheets.getItem(sheet)
+          : context.workbook.worksheets.getActiveWorksheet();
+        const table = worksheet.tables.add(range, hasHeaders);
+        if (name) table.name = name;
+        if (style) table.style = style;
+        const whole = table.getRange();
+        whole.load("address");
+        const columns = table.columns;
+        columns.load("items/name");
+        table.load("name");
+        await context.sync();
+        return {
+          table: table.name,
+          address: whole.address,
+          columns: columns.items.map((column) => column.name),
+        };
+      }),
+  });
+
+  const sortRange = defineTool<{ target: SortTarget; by: SortKey[] }>({
+    name: "sort_range",
+    description:
+      'Sorts the rows of a table (give table) or of a range (give address) by up to 3 columns. Name columns by their header, or by letter ("C") in a range. A range\'s first row stays in place as headers unless hasHeaders is false.',
+    parameters: {
+      type: "object",
+      properties: {
+        table: { type: "string", description: "Table name, instead of address." },
+        address: {
+          type: "string",
+          description: 'A1-style address of the rows to sort, e.g. "A1:D50".',
+        },
+        hasHeaders: {
+          type: "boolean",
+          description: "For a range: the first row holds headers (default true).",
+        },
+        by: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_SORT_KEYS,
+          items: {
+            type: "object",
+            properties: {
+              column: { type: "string", description: "Header name, or column letter in a range." },
+              descending: {
+                type: "boolean",
+                description: "Largest or last first (default false).",
+              },
+            },
+            required: ["column"],
+            additionalProperties: false,
+          },
+        },
+      },
+      required: ["by"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: EXCEL_1_2,
+    parse: (raw) => {
+      if (present(raw, "table") === present(raw, "address")) {
+        throw new ToolArgumentError('Give either "table" or "address".');
+      }
+      const target: SortTarget = present(raw, "table")
+        ? { kind: "table", table: requireString(raw, "table") }
+        : {
+            kind: "range",
+            address: requireString(raw, "address"),
+            hasHeaders: optionalBoolean(raw, "hasHeaders", true),
+          };
+      return { target, by: parseSortKeys(raw) };
+    },
+    preview: ({ target, by }) =>
+      run(async (context) => {
+        const { label } = await resolveSort(context, target, by);
+        return { action: "Sort rows", target: label, content: describeSort(by) };
+      }),
+    execute: ({ target, by }) =>
+      run(async (context) => {
+        const { fields, label, apply } = await resolveSort(context, target, by);
+        apply(fields);
+        await context.sync();
+        return { sorted: label, by: describeSort(by) };
+      }),
+  });
+
+  const filterTable = defineTool<{ table: string; column?: string; action: FilterAction }>({
+    name: "filter_table",
+    description:
+      'Filters a table on one column, hiding the other rows: keep given values, or rows matching criteria such as ">100", "<=0", "=North", "<>North" or "=*east*" (wildcards), optionally combined with criteria2. clear removes the column\'s filter, or every filter of the table when no column is given. To filter a plain range, make it a table first with create_table.',
+    parameters: {
+      type: "object",
+      properties: {
+        table: { type: "string", description: "Table name." },
+        column: { type: "string", description: "Header of the column to filter." },
+        values: {
+          type: "array",
+          items: { type: "string" },
+          description: "Values to keep, as displayed in the cells.",
+        },
+        criteria: { type: "string", description: 'Condition such as ">100".' },
+        criteria2: { type: "string", description: "Second condition." },
+        join: {
+          type: "string",
+          enum: ["and", "or"],
+          description: "How the two conditions combine (default and).",
+        },
+        clear: { type: "boolean", description: "Remove the filter instead." },
+      },
+      required: ["table"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: EXCEL_1_2,
+    parse: (raw) => {
+      const action = parseFilterAction(raw);
+      const column = present(raw, "column") ? requireString(raw, "column") : undefined;
+      if (column === undefined && action.kind !== "clear") {
+        throw new ToolArgumentError('"column" is needed to filter.');
+      }
+      return { table: requireString(raw, "table"), ...(column ? { column } : {}), action };
+    },
+    preview: ({ table, column, action }) => ({
+      action: action.kind === "clear" ? "Remove filter" : "Filter table",
+      target: column ? `Table "${table}", column "${column}"` : `Table "${table}", all columns`,
+      content: describeFilter(action),
+    }),
+    execute: ({ table: name, column, action }) =>
+      run(async (context) => {
+        const table = await findTable(context, name);
+        if (column === undefined) {
+          table.clearFilters();
+          await context.sync();
+          return { cleared: `all filters of table "${table.name}"` };
+        }
+        const columns = table.columns;
+        columns.load("items/name");
+        await context.sync();
+        const headers = columns.items.map((item) => item.name);
+        const filter = columns.items[headerIndex(headers, column, `Table "${table.name}"`)].filter;
+        if (action.kind === "clear") filter.clear();
+        else if (action.kind === "values") filter.applyValuesFilter(action.values);
+        else if (action.criteria2) {
+          filter.applyCustomFilter(
+            action.criteria1,
+            action.criteria2,
+            action.join === "or" ? "Or" : "And"
+          );
+        } else filter.applyCustomFilter(action.criteria1);
+        await context.sync();
+        return { table: table.name, column, filter: describeFilter(action) };
+      }),
+  });
+
   return [
     getSelection,
     readRange,
@@ -979,6 +1361,9 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
     deleteCells,
     clearRange,
     formatRange,
+    createTable,
+    sortRange,
+    filterTable,
     addSheet,
     renameSheet,
     deleteSheet,

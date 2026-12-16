@@ -318,6 +318,10 @@ export class FakeRange {
     return new FakeRange(this.sheet, { r0: r, c0: c, r1: r, c1: c });
   }
 
+  getRow(row: number) {
+    return new FakeRange(this.sheet, { ...this.box, r0: this.box.r0 + row, r1: this.box.r0 + row });
+  }
+
   getResizedRange(deltaRows: number, deltaColumns: number) {
     return new FakeRange(this.sheet, {
       ...this.box,
