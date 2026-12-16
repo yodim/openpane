@@ -201,8 +201,12 @@ describe("Word tools", () => {
         "delete_paragraphs",
         "replace_text",
         "add_comment",
+        "set_paragraph_style",
+        "format_text",
       ]
     );
+    expect(byName(tools, "set_paragraph_style").requires).toEqual({ set: "WordApi", version: "1.3" });
+    expect(byName(tools, "format_text").requires).toBeUndefined();
     for (const name of ["list_comments", "add_comment"]) {
       expect(byName(tools, name).requires).toEqual({ set: "WordApi", version: "1.4" });
     }
@@ -536,6 +540,85 @@ describe("Word tools", () => {
           },
         ],
       });
+    });
+  });
+
+  describe("formatting", () => {
+    it("applies built-in styles by name, in any case, and other styles of the document", async () => {
+      const word = createFakeWord({ paragraphs: ["Intro", "Body", { table: [["cell"]] }] });
+      const { tools } = createWordToolset(word.run);
+      const style = byName(tools, "set_paragraph_style");
+      expect(await style.preview!(style.parse({ from: 1, to: 2, style: "heading2" }))).toEqual({
+        action: "Set paragraph style",
+        target: "Paragraphs 1 to 2",
+        content: "heading2",
+        note: "Text: Intro\nBody",
+      });
+      expect(await call(tools, "set_paragraph_style", { from: 1, to: 2, style: "heading2" })).toEqual({
+        styled: "Paragraphs 1 to 2",
+        style: "Heading2",
+      });
+      await call(tools, "set_paragraph_style", { from: 3, style: "Corporate Table Text" });
+      expect(word.describe()).toEqual([
+        "Heading 2: Intro",
+        "Heading 2: Body",
+        "table(Other, header 0): cell",
+        "Normal: ",
+      ]);
+      expect(word.doc.paragraphs()[2].style).toBe("Corporate Table Text");
+      await expect(call(tools, "set_paragraph_style", { from: 9, style: "Normal" })).rejects.toThrow(
+        /does not exist/
+      );
+    });
+
+    it("formats every occurrence of a text, or only one", async () => {
+      const word = createFakeWord({ paragraphs: ["Risk: low. Risk: high."] });
+      const { tools } = createWordToolset(word.run);
+      const format = byName(tools, "format_text");
+      const all = format.parse({ find: "Risk", bold: true, color: "#c00000" });
+      expect(await format.preview!(all)).toEqual({
+        action: "Format text",
+        target: 'All 2 occurrences of "Risk"',
+        content: "bold, colour #C00000",
+      });
+      await format.execute(all);
+      const one = format.parse({ find: "high", occurrence: 1, highlight: "yellow", italic: false });
+      expect((await format.preview!(one)).target).toBe('"high" (occurrence 1 of 1)');
+      await format.execute(one);
+      expect(runsOf(word, 0)).toEqual([
+        { text: "Risk", bold: true, color: "#C00000" },
+        { text: ": low. " },
+        { text: "Risk", bold: true, color: "#C00000" },
+        { text: ": " },
+        { text: "high", highlightColor: "#FFFF00", italic: false },
+        { text: "." },
+      ]);
+    });
+
+    it("formats whole paragraphs and removes a highlight", async () => {
+      const word = createFakeWord({ paragraphs: ["One", "Two", "Three"] });
+      word.doc.paragraphs()[1].format(0, 3, { highlightColor: "#FFFF00" });
+      const { tools } = createWordToolset(word.run);
+      expect(
+        await call(tools, "format_text", { from: 2, to: 3, underline: true, strikethrough: true, highlight: "none" })
+      ).toEqual({
+        formatted: 'Paragraphs 2 to 3: "Two Three"',
+        format: "underlined, struck through, no highlight",
+      });
+      expect(runsOf(word, 1)).toEqual([
+        { text: "Two", highlightColor: null, underline: "Single", strikeThrough: true },
+      ]);
+      expect(runsOf(word, 0)).toEqual([{ text: "One" }]);
+    });
+
+    it("validates the target and the formats", () => {
+      const format = byName(createWordToolset(createFakeWord({ paragraphs: ["a"] }).run).tools, "format_text");
+      expect(() => format.parse({ bold: true })).toThrow(/either "find"/);
+      expect(() => format.parse({ find: "a", from: 1, bold: true })).toThrow(/either "find"/);
+      expect(() => format.parse({ find: "a" })).toThrow(/at least one format/);
+      expect(() => format.parse({ find: "a", color: "red" })).toThrow(/hex colour/);
+      expect(() => format.parse({ find: "a", highlight: "orange" })).toThrow(/must be one of/);
+      expect(() => format.parse({ find: "a", bold: "yes" })).toThrow(ToolArgumentError);
     });
   });
 

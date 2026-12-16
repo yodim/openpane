@@ -159,14 +159,23 @@ const RANGE_PROPERTIES = {
   },
 };
 
-/** Picks paragraphs from..to (numbered from 1) and checks that they can be edited whole. */
-function pickParagraphs(items: Word.Paragraph[], from: number, to: number): Word.Paragraph[] {
+/**
+ * Picks paragraphs from..to (numbered from 1). Unless `allowTables`, checks that none is in a
+ * table, so that they can be replaced or deleted whole.
+ */
+function pickParagraphs(
+  items: Word.Paragraph[],
+  from: number,
+  to: number,
+  allowTables = false
+): Word.Paragraph[] {
   if (to > items.length) {
     throw new Error(
       `The document has ${plural(items.length, "paragraph")}: paragraph ${to} does not exist.`
     );
   }
   const picked = items.slice(from - 1, to);
+  if (allowTables) return picked;
   const inTable = picked.findIndex((paragraph) => paragraph.tableNestingLevel > 0);
   if (inTable !== -1) {
     throw new Error(
@@ -281,6 +290,157 @@ async function resolveCommentAnchor(
   const position =
     matches.length > 1 ? ` (occurrence ${anchor.occurrence} of ${matches.length})` : "";
   return { range: matches[anchor.occurrence - 1], label: `"${excerpt(anchor.find)}"${position}` };
+}
+
+/** Paragraph styles every document has, by their language-independent names. */
+const PARAGRAPH_STYLES = [
+  "Normal",
+  "Title",
+  "Subtitle",
+  "Heading1",
+  "Heading2",
+  "Heading3",
+  "Heading4",
+  "Heading5",
+  "Heading6",
+  "Heading7",
+  "Heading8",
+  "Heading9",
+  "Quote",
+  "IntenseQuote",
+  "NoSpacing",
+  "ListParagraph",
+  "Caption",
+];
+
+const HIGHLIGHTS: Record<string, string | null> = {
+  yellow: "#FFFF00",
+  green: "#00FF00",
+  turquoise: "#00FFFF",
+  pink: "#FF00FF",
+  blue: "#0000FF",
+  red: "#FF0000",
+  gray: "#C0C0C0",
+  none: null,
+};
+
+interface TextFormat {
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strikethrough?: boolean;
+  /** "#RRGGBB". */
+  color?: string;
+  /** "#RRGGBB", or null to remove the highlight. */
+  highlight?: string | null;
+}
+
+/** Text to format: the occurrences of a text (all, or one), or whole paragraphs. */
+type FormatTarget =
+  | ({ kind: "text"; find: string; occurrence?: number } & SearchOptions)
+  | { kind: "paragraphs"; from: number; to: number };
+
+function parseFormatTarget(raw: Record<string, unknown>): FormatTarget {
+  const hasFind = raw.find !== undefined && raw.find !== null;
+  const hasFrom = raw.from !== undefined && raw.from !== null;
+  if (hasFind === hasFrom) {
+    throw new ToolArgumentError('Give either "find" (a text to format) or "from" (paragraphs).');
+  }
+  if (hasFrom) return { kind: "paragraphs", ...parseRange(raw) };
+  return {
+    kind: "text",
+    find: parseSearchText(raw, "find"),
+    ...(raw.occurrence === undefined ? {} : { occurrence: requireInteger(raw, "occurrence", 1) }),
+    ...parseSearchOptions(raw),
+  };
+}
+
+function parseTextFormat(raw: Record<string, unknown>): TextFormat {
+  const format: TextFormat = {};
+  for (const key of ["bold", "italic", "underline", "strikethrough"] as const) {
+    if (raw[key] !== undefined && raw[key] !== null) format[key] = optionalBoolean(raw, key, false);
+  }
+  if (raw.color !== undefined && raw.color !== null) {
+    const color = requireString(raw, "color");
+    if (!/^#[0-9a-f]{6}$/i.test(color)) {
+      throw new ToolArgumentError('"color" must be a hex colour such as "#C00000".');
+    }
+    format.color = color.toUpperCase();
+  }
+  if (raw.highlight !== undefined && raw.highlight !== null) {
+    const highlight = requireString(raw, "highlight").toLowerCase();
+    if (!(highlight in HIGHLIGHTS)) {
+      throw new ToolArgumentError(
+        `"highlight" must be one of ${Object.keys(HIGHLIGHTS).join(", ")}.`
+      );
+    }
+    format.highlight = HIGHLIGHTS[highlight];
+  }
+  if (Object.keys(format).length === 0) {
+    throw new ToolArgumentError("Give at least one format to apply.");
+  }
+  return format;
+}
+
+function describeFormat(format: TextFormat): string {
+  const parts: string[] = [];
+  const flag = (value: boolean | undefined, name: string) => {
+    if (value !== undefined) parts.push(value ? name : `not ${name}`);
+  };
+  flag(format.bold, "bold");
+  flag(format.italic, "italic");
+  flag(format.underline, "underlined");
+  flag(format.strikethrough, "struck through");
+  if (format.color) parts.push(`colour ${format.color}`);
+  if (format.highlight !== undefined) {
+    const name = Object.keys(HIGHLIGHTS).find((key) => HIGHLIGHTS[key] === format.highlight);
+    parts.push(format.highlight === null ? "no highlight" : `highlight ${name}`);
+  }
+  return parts.join(", ");
+}
+
+function applyTextFormat(font: Word.Font, format: TextFormat): void {
+  if (format.bold !== undefined) font.bold = format.bold;
+  if (format.italic !== undefined) font.italic = format.italic;
+  if (format.underline !== undefined) font.underline = format.underline ? "Single" : "None";
+  if (format.strikethrough !== undefined) font.strikeThrough = format.strikethrough;
+  if (format.color !== undefined) font.color = format.color;
+  if (format.highlight !== undefined) font.highlightColor = format.highlight as string;
+}
+
+/** Finds the text to format, with a label for the confirmation card. */
+async function resolveFormatTarget(
+  context: Word.RequestContext,
+  target: FormatTarget
+): Promise<{ fonts: Word.Font[]; label: string }> {
+  if (target.kind === "paragraphs") {
+    const items = await loadParagraphs(context, "text");
+    const picked = pickParagraphs(items, target.from, target.to, true);
+    return {
+      fonts: picked.map((paragraph) => paragraph.font),
+      label: `${rangeLabel(target.from, target.to)}: "${excerpt(joinText(picked))}"`,
+    };
+  }
+  const matches = await searchBody(context, target.find, target);
+  if (matches.length === 0) throw new Error(`"${target.find}" does not appear in the document.`);
+  if (target.occurrence === undefined) {
+    return {
+      fonts: matches.map((match) => match.font),
+      label:
+        matches.length === 1
+          ? `"${excerpt(target.find)}" (1 occurrence)`
+          : `All ${matches.length} occurrences of "${excerpt(target.find)}"`,
+    };
+  }
+  if (target.occurrence > matches.length) {
+    throw new Error(
+      `"${target.find}" appears ${plural(matches.length, "time")}; there is no occurrence ${target.occurrence}.`
+    );
+  }
+  return {
+    fonts: [matches[target.occurrence - 1].font],
+    label: `"${excerpt(target.find)}" (occurrence ${target.occurrence} of ${matches.length})`,
+  };
 }
 
 export function createWordTools(run: WordRun): AnyToolSpec[] {
@@ -856,6 +1016,93 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
       }),
   });
 
+  const setParagraphStyle = defineTool<{ from: number; to: number; style: string }>({
+    name: "set_paragraph_style",
+    description: `Applies a paragraph style to paragraphs from..to, without changing their text. ${PARAGRAPH_NUMBERS} Use a built-in style (${PARAGRAPH_STYLES.join(", ")}), which works in any language of Word, or the exact name of another style of the document, as read_paragraphs shows it.`,
+    parameters: {
+      type: "object",
+      properties: {
+        ...RANGE_PROPERTIES,
+        style: { type: "string", description: "Style to apply." },
+      },
+      required: ["from", "style"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: WORD_1_3,
+    parse: (raw) => ({ ...parseRange(raw), style: requireString(raw, "style").trim() }),
+    preview: ({ from, to, style }) =>
+      run(async (context) => {
+        const items = await loadParagraphs(context, "text");
+        const picked = pickParagraphs(items, from, to, true);
+        return {
+          action: "Set paragraph style",
+          target: rangeLabel(from, to),
+          content: style,
+          note: `Text: ${clip(joinText(picked), 300)}`,
+        };
+      }),
+    execute: ({ from, to, style }) =>
+      run(async (context) => {
+        const items = await loadParagraphs(context, "$none");
+        const picked = pickParagraphs(items, from, to, true);
+        const builtIn = PARAGRAPH_STYLES.find((name) => name.toLowerCase() === style.toLowerCase());
+        for (const paragraph of picked) {
+          if (builtIn) paragraph.styleBuiltIn = builtIn as Word.Paragraph["styleBuiltIn"];
+          else paragraph.style = style;
+        }
+        await context.sync();
+        return { styled: rangeLabel(from, to), style: builtIn ?? style };
+      }),
+  });
+
+  const formatText = defineTool<{ target: FormatTarget; format: TextFormat }>({
+    name: "format_text",
+    description: `Changes the character formatting of a text (every occurrence, or one with occurrence) or of whole paragraphs (from..to): bold, italic, underline, strikethrough, font colour and highlight. ${PARAGRAPH_NUMBERS} Only the formats given change.`,
+    parameters: {
+      type: "object",
+      properties: {
+        find: {
+          type: "string",
+          description: `Text to format, within one paragraph, at most ${MAX_SEARCH_LENGTH} characters.`,
+        },
+        occurrence: {
+          type: "integer",
+          minimum: 1,
+          description: "Only this occurrence of the text, counted from the start (default: all).",
+        },
+        ...SEARCH_OPTION_PROPERTIES,
+        from: { ...RANGE_PROPERTIES.from, description: "First paragraph number, instead of find." },
+        to: RANGE_PROPERTIES.to,
+        bold: { type: "boolean" },
+        italic: { type: "boolean" },
+        underline: { type: "boolean" },
+        strikethrough: { type: "boolean" },
+        color: { type: "string", description: 'Font colour as "#RRGGBB".' },
+        highlight: {
+          type: "string",
+          enum: Object.keys(HIGHLIGHTS),
+          description: 'Highlight colour, or "none" to remove the highlight.',
+        },
+      },
+      additionalProperties: false,
+    },
+    kind: "write",
+    parse: (raw) => ({ target: parseFormatTarget(raw), format: parseTextFormat(raw) }),
+    preview: ({ target, format }) =>
+      run(async (context) => {
+        const { label } = await resolveFormatTarget(context, target);
+        return { action: "Format text", target: label, content: describeFormat(format) };
+      }),
+    execute: ({ target, format }) =>
+      run(async (context) => {
+        const { fonts, label } = await resolveFormatTarget(context, target);
+        for (const font of fonts) applyTextFormat(font, format);
+        await context.sync();
+        return { formatted: label, format: describeFormat(format) };
+      }),
+  });
+
   return [
     getSelection,
     getDocumentText,
@@ -870,6 +1117,8 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     deleteParagraphs,
     replaceText,
     addComment,
+    setParagraphStyle,
+    formatText,
   ];
 }
 
