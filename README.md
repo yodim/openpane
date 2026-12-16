@@ -90,7 +90,9 @@ default profile; it never contains a token:
 
 - No `config.json` (or `"defaultProfile": null`, as in `public/config.example.json`): users configure everything themselves.
 - `locked: true`: the base URL is set by the administrator and is read-only in Settings.
-- Put the file at `public/config.json` before `npm run build`; it is copied to `dist/`.
+- `npm run build` never includes a `config.json`, so a release build has no default endpoint.
+  To deploy with a default profile, place `config.json` next to `taskpane.html` on your web server.
+- In development, `npm run config:dev` writes `public/config.json`, which only the dev server serves.
 
 In **Settings** the user enters the base URL (unless locked), the token and the model.
 "Test connection" calls `GET {baseUrl}/models` and shows the number of models or a readable

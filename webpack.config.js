@@ -73,12 +73,10 @@ module.exports = async (env, options) => {
             from: "assets/*",
             to: "assets/[name][ext][query]",
           },
-          {
-            // Runtime defaults; absent in the public build (the user configures everything).
-            from: "public/config.json",
-            to: "config.json",
-            noErrorOnMissing: true,
-          },
+          // Development only: the dev config generated from .env.local. Production builds never
+          // contain a config.json, so a release cannot ship a default endpoint by accident. A
+          // deployment that wants a default profile places config.json next to taskpane.html.
+          ...(dev ? [{ from: "public/config.json", to: "config.json", noErrorOnMissing: true }] : []),
         ],
       }),
       new HtmlWebpackPlugin({
