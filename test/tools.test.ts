@@ -1,44 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { detectHost, withSupportedTools } from "../src/host/host";
-import {
-  AnyToolSpec,
-  ToolArgumentError,
-  defineTool,
-  parseToolArguments,
-  supportedTools,
-  toToolDefinitions,
-} from "../src/tools/common";
-import { createExcelToolset, splitAddress } from "../src/tools/excel";
+import { ToolArgumentError, defineTool, supportedTools } from "../src/tools/common";
 import { createPowerPointToolset } from "../src/tools/powerpoint";
 import { createWordToolset } from "../src/tools/word";
-import { createFakeExcel } from "./fakes/excel";
 import { createFakePowerPoint } from "./fakes/powerpoint";
 import { FakeWord, createFakeWord } from "./fakes/word";
 import { parseMarkdown } from "../src/tools/markdown";
-
-function byName(tools: AnyToolSpec[], name: string): AnyToolSpec {
-  const tool = tools.find((t) => t.name === name);
-  if (!tool) throw new Error(`missing tool ${name}`);
-  return tool;
-}
-
-/** Runs a tool the way the agent does: parse raw JSON arguments, then execute. */
-async function call(tools: AnyToolSpec[], name: string, args: Record<string, unknown> = {}) {
-  const tool = byName(tools, name);
-  return tool.execute(tool.parse(parseToolArguments(JSON.stringify(args))));
-}
-
-function expectToolset(tools: AnyToolSpec[], read: string[], write: string[]) {
-  expect(tools.filter((t) => t.kind === "read").map((t) => t.name)).toEqual(read);
-  expect(tools.filter((t) => t.kind === "write").map((t) => t.name)).toEqual(write);
-  for (const tool of tools) {
-    if (tool.kind === "write") expect(tool.preview).toBeTypeOf("function");
-  }
-  const definitions = toToolDefinitions(tools);
-  expect(
-    definitions.every((d) => d.type === "function" && d.function.parameters.type === "object")
-  ).toBe(true);
-}
+import { byName, call, expectToolset } from "./helpers";
 
 describe("host detection", () => {
   it("maps Office host names", () => {
@@ -98,132 +66,6 @@ describe("requirement sets", () => {
     expect(filtered.tools.map((t) => t.name)).toEqual(["basic"]);
     expect(filtered.hostName).toBe("Word");
     expect(await filtered.readSelection()).toBe("sel");
-  });
-});
-
-describe("Excel tools", () => {
-  it("declares the expected tools", () => {
-    expectToolset(
-      createExcelToolset(createFakeExcel().run).tools,
-      ["get_selection", "read_range", "list_sheets"],
-      ["write_range", "set_formula"]
-    );
-  });
-
-  it("splits sheet-qualified addresses", () => {
-    expect(splitAddress("Sheet1!A1:B2")).toEqual({ sheet: "Sheet1", range: "A1:B2" });
-    expect(splitAddress("'My ''data'' sheet'!C3")).toEqual({
-      sheet: "My 'data' sheet",
-      range: "C3",
-    });
-    expect(splitAddress("B4")).toEqual({ range: "B4" });
-  });
-
-  it("reads the selection, ranges and sheet list", async () => {
-    const excel = createFakeExcel();
-    const [sheet1, data] = excel.sheets;
-    sheet1.set("A1:B2", [
-      ["Name", "Qty"],
-      ["Pens", 4],
-    ]);
-    data.set("C3", [[42]]);
-    excel.select(sheet1, "A1:B2");
-    const { tools, readSelection } = createExcelToolset(excel.run);
-
-    expect(await call(tools, "get_selection")).toMatchObject({
-      address: "Sheet1!A1:B2",
-      values: [
-        ["Name", "Qty"],
-        ["Pens", 4],
-      ],
-    });
-    expect(await call(tools, "read_range", { address: "Data!C3" })).toMatchObject({
-      address: "Data!C3",
-      values: [[42]],
-    });
-    expect(await call(tools, "read_range", { address: "A2" })).toMatchObject({
-      address: "Sheet1!A2",
-      values: [["Pens"]],
-    });
-    expect(await call(tools, "list_sheets")).toEqual({
-      activeSheet: "Sheet1",
-      sheets: [
-        { name: "Sheet1", visibility: "Visible" },
-        { name: "Data", visibility: "Visible" },
-      ],
-    });
-    expect(await readSelection()).toBe(
-      "Selected range Sheet1!A1:B2, tab-separated values:\nName\tQty\nPens\t4"
-    );
-  });
-
-  it("caps large reads", async () => {
-    const excel = createFakeExcel();
-    const result = (await call(createExcelToolset(excel.run).tools, "read_range", {
-      address: "A1:BZ600",
-    })) as {
-      values: unknown[][];
-      truncated?: boolean;
-    };
-    expect(result.truncated).toBe(true);
-    expect(result.values).toHaveLength(500);
-    expect(result.values[0]).toHaveLength(50);
-  });
-
-  it("writes values from the top-left cell and previews the change", async () => {
-    const excel = createFakeExcel();
-    const { tools } = createExcelToolset(excel.run);
-    const writeRange = byName(tools, "write_range");
-    const args = writeRange.parse({
-      address: "Data!B2",
-      values: [
-        ["a", 1],
-        ["b", null],
-      ],
-    });
-    expect(await writeRange.preview!(args)).toEqual({
-      action: "Write cell values",
-      target: "Data!B2 (starting cell), 2 row(s) × 2 column(s)",
-      content: "a\t1\nb\t",
-    });
-    expect(await writeRange.execute(args)).toEqual({ written: "Data!B2:C3", rows: 2, columns: 2 });
-    expect(excel.sheets[1].getRange("B2:C3").values).toEqual([
-      ["a", 1],
-      ["b", ""],
-    ]);
-  });
-
-  it("rejects ragged or empty value arrays", () => {
-    const writeRange = byName(createExcelToolset(createFakeExcel().run).tools, "write_range");
-    expect(() => writeRange.parse({ address: "A1", values: [[1, 2], [3]] })).toThrow(
-      ToolArgumentError
-    );
-    expect(() => writeRange.parse({ address: "A1", values: [] })).toThrow(ToolArgumentError);
-    expect(() => writeRange.parse({ address: "A1", values: [[{}]] })).toThrow(ToolArgumentError);
-  });
-
-  it("sets a formula on every cell of a range", async () => {
-    const excel = createFakeExcel();
-    const { tools } = createExcelToolset(excel.run);
-    const setFormula = byName(tools, "set_formula");
-    expect(() => setFormula.parse({ address: "A1", formula: "SUM(B1:B3)" })).toThrow(
-      /start with "="/
-    );
-    const args = setFormula.parse({ address: "Sheet1!D1:D2", formula: "=SUM(B1:C1)" });
-    expect(await setFormula.preview!(args)).toEqual({
-      action: "Set formula",
-      target: "Sheet1!D1:D2",
-      content: "=SUM(B1:C1)",
-    });
-    await setFormula.execute(args);
-    expect(excel.sheets[0].getRange("D1:D2").formulas).toEqual([["=SUM(B1:C1)"], ["=SUM(B1:C1)"]]);
-  });
-
-  it("surfaces Office errors such as a missing sheet", async () => {
-    const { tools } = createExcelToolset(createFakeExcel().run);
-    await expect(call(tools, "read_range", { address: "Missing!A1" })).rejects.toThrow(
-      /ItemNotFound/
-    );
   });
 });
 

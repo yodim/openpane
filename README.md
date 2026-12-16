@@ -22,6 +22,10 @@ Heading 1 to 6 styles, lists become Word lists, tables become Word tables, and b
 links are kept. In a long document the model reads the outline (headings with paragraph numbers)
 first, then the paragraphs it needs, and edits by paragraph number.
 
+In Excel, the model sees formulas next to values, the range in use on each sheet and its tables
+and charts. A formula entered over a range is filled as Excel fills it: relative references shift
+from one cell to the next.
+
 In PowerPoint, new slides use the layouts of the presentation's template: the title and body go
 into the layout's placeholders, so they take the template's fonts, colours and positions, and
 several slides can be added in one step. Lines starting with "- " become real bullets, indented

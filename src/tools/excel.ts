@@ -1,11 +1,23 @@
 /* global Excel */
 
 import {
+  CellBox,
+  SHEET_COLUMNS,
+  SHEET_ROWS,
+  boxCells,
+  cellName,
+  formatA1,
+  intersect,
+  parseA1,
+} from "./a1";
+import {
   AnyToolSpec,
   HostToolset,
+  Requirement,
   ToolArgumentError,
   clip,
   defineTool,
+  optionalBoolean,
   requireString,
 } from "./common";
 
@@ -16,6 +28,11 @@ type CellValue = string | number | boolean;
 const MAX_ROWS = 500;
 const MAX_COLUMNS = 50;
 const MAX_WRITE_CELLS = 10000;
+const MAX_FORMULAS = 200;
+const MAX_TABLE_COLUMNS = 30;
+
+/** Ranges, used ranges, R1C1 formulas, sorting and autofit. */
+const EXCEL_1_2: Requirement = { set: "ExcelApi", version: "1.2" };
 
 /** Splits "Sheet1!A1:B2" or "'My sheet'!A1" into sheet name and local address. */
 export function splitAddress(address: string): { sheet?: string; range: string } {
@@ -36,21 +53,100 @@ function getRange(context: Excel.RequestContext, address: string): Excel.Range {
   return worksheet.getRange(range);
 }
 
-/** Reads address and values of a range, capped to keep tool results small. */
-async function readRangeValues(context: Excel.RequestContext, range: Excel.Range) {
+/** Address without the sheet name, e.g. "A1:B2" for "Sheet1!A1:B2". */
+export function localAddress(address: string): string {
+  return splitAddress(address).range;
+}
+
+function boxOf(address: string): CellBox | undefined {
+  return parseA1(localAddress(address));
+}
+
+/** True for whole rows or columns, such as "C:C" or "3:5", which are mostly empty. */
+function isWholeLine(box: CellBox): boolean {
+  return box.r1 - box.r0 + 1 === SHEET_ROWS || box.c1 - box.c0 + 1 === SHEET_COLUMNS;
+}
+
+/**
+ * Narrows whole rows or columns to the part of the sheet in use. Returns null when that part is
+ * empty, and the range unchanged when it is not a whole row or column.
+ */
+async function trimToUsed(
+  context: Excel.RequestContext,
+  range: Excel.Range
+): Promise<Excel.Range | null> {
+  range.load("address");
+  await context.sync();
+  const box = boxOf(range.address);
+  if (!box || !isWholeLine(box)) return range;
+  const used = range.worksheet.getUsedRange(true);
+  used.load("address,cellCount");
+  await context.sync();
+  if (used.cellCount === 1) {
+    // An empty sheet reports A1 as its used range.
+    used.load("values");
+    await context.sync();
+    if (used.values[0][0] === "") return null;
+  }
+  const usedBox = boxOf(used.address);
+  const part = usedBox ? intersect(box, usedBox) : undefined;
+  return part ? range.worksheet.getRange(formatA1(part)) : null;
+}
+
+/** Formulas of a block of cells by cell name, for the cells that have one. */
+function formulaMap(
+  formulas: unknown[][],
+  origin: CellBox
+): { formulas?: Record<string, string>; formulaNote?: string } {
+  const map: Record<string, string> = {};
+  let count = 0;
+  formulas.forEach((row, r) =>
+    row.forEach((formula, c) => {
+      if (typeof formula !== "string" || !formula.startsWith("=")) return;
+      count += 1;
+      if (count <= MAX_FORMULAS) map[cellName(origin.r0 + r, origin.c0 + c)] = formula;
+    })
+  );
+  if (count === 0) return {};
+  return {
+    formulas: map,
+    ...(count > MAX_FORMULAS
+      ? { formulaNote: `Only the first ${MAX_FORMULAS} of ${count} formulas are included.` }
+      : {}),
+  };
+}
+
+/** Reads address, values and formulas of a range, capped to keep tool results small. */
+async function readRangeValues(
+  context: Excel.RequestContext,
+  target: Excel.Range,
+  displayed = false
+) {
+  const range = await trimToUsed(context, target);
+  if (!range) {
+    return {
+      address: target.address,
+      rowCount: 0,
+      columnCount: 0,
+      values: [],
+      note: "The range is empty.",
+    };
+  }
   range.load(["address", "rowCount", "columnCount"]);
   await context.sync();
   const rows = Math.min(range.rowCount, MAX_ROWS);
   const columns = Math.min(range.columnCount, MAX_COLUMNS);
   const truncated = rows < range.rowCount || columns < range.columnCount;
   const window = truncated ? range.getCell(0, 0).getResizedRange(rows - 1, columns - 1) : range;
-  window.load("values");
+  window.load(displayed ? ["text", "formulas"] : ["values", "formulas"]);
   await context.sync();
+  const origin = boxOf(range.address);
   return {
     address: range.address,
     rowCount: range.rowCount,
     columnCount: range.columnCount,
-    values: window.values as CellValue[][],
+    values: (displayed ? window.text : window.values) as CellValue[][],
+    ...(origin ? formulaMap(window.formulas, origin) : {}),
     ...(truncated
       ? {
           truncated: true,
@@ -89,36 +185,49 @@ export function valuesToTsv(values: CellValue[][]): string {
 export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
   const getSelection = defineTool<Record<string, never>>({
     name: "get_selection",
-    description: "Returns the address and values of the cells currently selected in Excel.",
+    description:
+      "Returns the address and values of the cells currently selected in Excel, with the formulas of the cells that have one.",
     parameters: { type: "object", properties: {}, additionalProperties: false },
     kind: "read",
+    requires: EXCEL_1_2,
     parse: () => ({}),
     execute: () => run((context) => readRangeValues(context, context.workbook.getSelectedRange())),
   });
 
-  const readRange = defineTool<{ address: string }>({
+  const readRange = defineTool<{ address: string; displayed: boolean }>({
     name: "read_range",
     description:
-      'Reads the values of a range. Use an A1 address, optionally with a sheet name, e.g. "Sheet1!A1:C10". Without a sheet name the active sheet is used.',
+      'Reads the values of a range, with the formulas of the cells that have one. Use an A1 address, optionally with a sheet name, e.g. "Sheet1!A1:C10"; whole columns ("C:D") or rows ("3:5") are narrowed to the cells in use. Without a sheet name the active sheet is used. Dates, percentages and currencies come as raw numbers unless displayed is true.',
     parameters: {
       type: "object",
       properties: {
         address: { type: "string", description: 'A1-style address, e.g. "Sheet1!A1:C10".' },
+        displayed: {
+          type: "boolean",
+          description:
+            "Return the values as Excel shows them (formatted text) instead of raw values.",
+        },
       },
       required: ["address"],
       additionalProperties: false,
     },
     kind: "read",
-    parse: (raw) => ({ address: requireString(raw, "address") }),
-    execute: ({ address }) =>
-      run((context) => readRangeValues(context, getRange(context, address))),
+    requires: EXCEL_1_2,
+    parse: (raw) => ({
+      address: requireString(raw, "address"),
+      displayed: optionalBoolean(raw, "displayed", false),
+    }),
+    execute: ({ address, displayed }) =>
+      run((context) => readRangeValues(context, getRange(context, address), displayed)),
   });
 
   const listSheets = defineTool<Record<string, never>>({
     name: "list_sheets",
-    description: "Lists the worksheets of the workbook and tells which one is active.",
+    description:
+      "Lists the worksheets of the workbook with the range in use on each, their tables (name, range, column names) and charts, and tells which sheet is active.",
     parameters: { type: "object", properties: {}, additionalProperties: false },
     kind: "read",
+    requires: EXCEL_1_2,
     parse: () => ({}),
     execute: () =>
       run(async (context) => {
@@ -127,9 +236,48 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
         const active = sheets.getActiveWorksheet();
         active.load("name");
         await context.sync();
+        const details = sheets.items.map((sheet) => {
+          const used = sheet.getUsedRange(true);
+          used.load("address,rowCount,columnCount");
+          const tables = sheet.tables;
+          tables.load("items/name");
+          const charts = sheet.charts;
+          charts.load("items/name");
+          return { sheet, used, tables, charts };
+        });
+        await context.sync();
+        const more = details.map(({ used, tables }) => {
+          // An empty sheet reports A1 as its used range: look at the cell to tell.
+          const single = used.rowCount === 1 && used.columnCount === 1;
+          if (single) used.load("values");
+          return tables.items.map((table) => {
+            const range = table.getRange();
+            range.load("address");
+            const columns = table.columns;
+            columns.load("items/name");
+            return { name: table.name, range, columns };
+          });
+        });
+        await context.sync();
         return {
           activeSheet: active.name,
-          sheets: sheets.items.map((sheet) => ({ name: sheet.name, visibility: sheet.visibility })),
+          sheets: details.map(({ sheet, used, charts }, index) => {
+            const empty = used.rowCount === 1 && used.columnCount === 1 && used.values[0][0] === "";
+            const tables = more[index].map(({ name, range, columns }) => ({
+              name,
+              address: localAddress(range.address),
+              columns: columns.items.slice(0, MAX_TABLE_COLUMNS).map((column) => column.name),
+            }));
+            return {
+              name: sheet.name,
+              visibility: sheet.visibility,
+              usedRange: empty ? null : localAddress(used.address),
+              ...(tables.length > 0 ? { tables } : {}),
+              ...(charts.items.length > 0
+                ? { charts: charts.items.map((chart) => chart.name) }
+                : {}),
+            };
+          }),
         };
       }),
   });
@@ -155,6 +303,7 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
       additionalProperties: false,
     },
     kind: "write",
+    requires: EXCEL_1_2,
     parse: (raw) => ({ address: requireString(raw, "address"), values: parseValues(raw) }),
     preview: ({ address, values }) => ({
       action: "Write cell values",
@@ -176,40 +325,56 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
   const setFormula = defineTool<{ address: string; formula: string }>({
     name: "set_formula",
     description:
-      'Sets a formula (e.g. "=SUM(A1:A10)") in every cell of the given range. The same formula text is used in each cell; references are not shifted.',
+      'Enters a formula in every cell of a range, as Excel does when filling: the formula is written for the first (top-left) cell, and its relative references shift for the other cells while absolute ones ($A$1) stay. For a column of results, give the formula of the first row and the whole column range, e.g. address "D2:D20" with formula "=B2*C2".',
     parameters: {
       type: "object",
       properties: {
         address: { type: "string", description: 'A1-style address, e.g. "Sheet1!D2" or "D2:D10".' },
-        formula: { type: "string", description: 'Formula starting with "=".' },
+        formula: { type: "string", description: 'Formula of the first cell, starting with "=".' },
       },
       required: ["address", "formula"],
       additionalProperties: false,
     },
     kind: "write",
+    requires: EXCEL_1_2,
     parse: (raw) => {
       const formula = requireString(raw, "formula").trim();
       if (!formula.startsWith("=")) throw new ToolArgumentError('"formula" must start with "=".');
       return { address: requireString(raw, "address"), formula };
     },
-    preview: ({ address, formula }) => ({
-      action: "Set formula",
-      target: address,
-      content: formula,
-    }),
+    preview: ({ address, formula }) => {
+      const box = boxOf(address);
+      const several = !box || boxCells(box) > 1;
+      return {
+        action: "Set formula",
+        target: address,
+        content: several
+          ? `${formula}\n(written for the first cell; relative references shift in the other cells)`
+          : formula,
+      };
+    },
     execute: ({ address, formula }) =>
       run(async (context) => {
         const range = getRange(context, address);
         range.load(["address", "rowCount", "columnCount"]);
         await context.sync();
-        if (range.rowCount * range.columnCount > MAX_WRITE_CELLS) {
+        const cells = range.rowCount * range.columnCount;
+        if (cells > MAX_WRITE_CELLS) {
           throw new ToolArgumentError(`At most ${MAX_WRITE_CELLS} cells per write.`);
         }
-        range.formulas = Array.from({ length: range.rowCount }, () =>
-          Array.from({ length: range.columnCount }, () => formula)
-        );
+        const first = range.getCell(0, 0);
+        first.formulas = [[formula]];
+        if (cells > 1) {
+          // R1C1 notation is the same in every cell for the same relative formula.
+          first.load("formulasR1C1");
+          await context.sync();
+          const relative = first.formulasR1C1[0][0];
+          range.formulasR1C1 = Array.from({ length: range.rowCount }, () =>
+            Array.from({ length: range.columnCount }, () => relative)
+          );
+        }
         await context.sync();
-        return { address: range.address, formula };
+        return { address: range.address, formula, cells };
       }),
   });
 
@@ -226,10 +391,14 @@ export function createExcelToolset(run: ExcelRun): HostToolset {
       const selection = (await getSelection.execute({})) as {
         address: string;
         values: CellValue[][];
+        formulas?: Record<string, string>;
         truncated?: boolean;
       };
       const note = selection.truncated ? " (truncated)" : "";
-      return `Selected range ${selection.address}${note}, tab-separated values:\n${valuesToTsv(selection.values)}`;
+      const text = `Selected range ${selection.address}${note}, tab-separated values:\n${valuesToTsv(selection.values)}`;
+      if (!selection.formulas) return text;
+      const formulas = Object.entries(selection.formulas).map(([cell, f]) => `${cell}: ${f}`);
+      return `${text}\nFormulas:\n${formulas.join("\n")}`;
     },
   };
 }
