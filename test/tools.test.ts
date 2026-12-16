@@ -192,7 +192,7 @@ describe("Word tools", () => {
     const { tools } = createWordToolset(word.run);
     expectToolset(
       tools,
-      ["get_selection", "get_document_text", "get_outline", "read_paragraphs", "search_text"],
+      ["get_selection", "get_document_text", "get_outline", "read_paragraphs", "search_text", "list_comments"],
       [
         "replace_selection",
         "insert_content",
@@ -200,8 +200,12 @@ describe("Word tools", () => {
         "insert_after_paragraph",
         "delete_paragraphs",
         "replace_text",
+        "add_comment",
       ]
     );
+    for (const name of ["list_comments", "add_comment"]) {
+      expect(byName(tools, name).requires).toEqual({ set: "WordApi", version: "1.4" });
+    }
     // Find and replace only need WordApi 1.1.
     expect(byName(tools, "search_text").requires).toBeUndefined();
     expect(byName(tools, "replace_text").requires).toBeUndefined();
@@ -478,6 +482,60 @@ describe("Word tools", () => {
       spy.trackChanges!.setEnabled(true);
       await call(spy.tools, "get_outline");
       expect(seen).toBe("Off");
+    });
+  });
+
+  describe("comments", () => {
+    it("adds a comment on an occurrence of a text or on a paragraph", async () => {
+      const word = createFakeWord({ paragraphs: ["Revenue rose.", "Revenue fell, then revenue rose."] });
+      const { tools } = createWordToolset(word.run);
+      const add = byName(tools, "add_comment");
+      const onText = add.parse({ text: "Source?", find: "revenue", occurrence: 2 });
+      expect(await add.preview!(onText)).toEqual({
+        action: "Add comment",
+        target: '"revenue" (occurrence 2 of 3)',
+        content: "Source?",
+      });
+      expect(await add.execute(onText)).toEqual({ commented: '"revenue" (occurrence 2 of 3)' });
+      await call(tools, "add_comment", { text: "Too short", paragraph: 1 });
+      expect(word.doc.comments.map((c) => [c.content, c.range.start.text, c.range.text])).toEqual([
+        ["Source?", "Revenue fell, then revenue rose.", "Revenue"],
+        ["Too short", "Revenue rose.", "Revenue rose."],
+      ]);
+    });
+
+    it("checks the anchor before asking the user", async () => {
+      const word = createFakeWord({ paragraphs: ["Only once."] });
+      const add = byName(createWordToolset(word.run).tools, "add_comment");
+      expect(() => add.parse({ text: "x" })).toThrow(/either "find"/);
+      expect(() => add.parse({ text: "x", find: "a", paragraph: 1 })).toThrow(/either "find"/);
+      await expect(add.preview!(add.parse({ text: "x", find: "once", occurrence: 2 }))).rejects.toThrow(
+        /appears 1 time; there is no occurrence 2/
+      );
+      await expect(add.preview!(add.parse({ text: "x", find: "never" }))).rejects.toThrow(/does not appear/);
+      await expect(add.preview!(add.parse({ text: "x", paragraph: 5 }))).rejects.toThrow(/has 1 paragraph/);
+    });
+
+    it("lists comments with the commented text and replies", async () => {
+      const word = createFakeWord({ paragraphs: ["Budget for 2027 is final."] });
+      const { tools } = createWordToolset(word.run);
+      await call(tools, "add_comment", { text: "Is it?", find: "final" });
+      word.doc.comments[0].replyItems.push({ content: "Yes, signed off.", authorName: "Sam" });
+      word.doc.comments[0].resolved = true;
+      expect(await call(tools, "list_comments")).toEqual({
+        count: 1,
+        comments: [
+          {
+            id: "c1",
+            author: "OpenPane user",
+            date: "2026-12-01T09:30:00.000Z",
+            resolved: true,
+            text: "Is it?",
+            commentedText: "final",
+            replies: [{ author: "Sam", text: "Yes, signed off." }],
+          },
+        ],
+      });
     });
   });
 

@@ -235,6 +235,54 @@ async function searchBody(
   return results.items;
 }
 
+const MAX_COMMENTS = 200;
+
+/** One occurrence of a text, or one paragraph: where a comment goes. */
+type CommentAnchor =
+  | ({ kind: "text"; find: string; occurrence: number } & SearchOptions)
+  | { kind: "paragraph"; paragraph: number };
+
+function parseCommentAnchor(raw: Record<string, unknown>): CommentAnchor {
+  const hasFind = raw.find !== undefined && raw.find !== null;
+  const hasParagraph = raw.paragraph !== undefined && raw.paragraph !== null;
+  if (hasFind === hasParagraph) {
+    throw new ToolArgumentError('Give either "find" (a text to comment on) or "paragraph".');
+  }
+  if (hasParagraph) return { kind: "paragraph", paragraph: requireInteger(raw, "paragraph", 1) };
+  return {
+    kind: "text",
+    find: parseSearchText(raw, "find"),
+    occurrence: raw.occurrence === undefined ? 1 : requireInteger(raw, "occurrence", 1),
+    ...parseSearchOptions(raw),
+  };
+}
+
+/** Finds the range a comment is anchored on, with a label for the confirmation card. */
+async function resolveCommentAnchor(
+  context: Word.RequestContext,
+  anchor: CommentAnchor
+): Promise<{ range: Word.Range; label: string }> {
+  if (anchor.kind === "paragraph") {
+    const items = await loadParagraphs(context, "text");
+    const paragraph = items[anchor.paragraph - 1];
+    if (!paragraph) throw new Error(`The document has ${plural(items.length, "paragraph")}.`);
+    return {
+      range: paragraph.getRange("Content"),
+      label: `Paragraph ${anchor.paragraph}: "${excerpt(paragraph.text)}"`,
+    };
+  }
+  const matches = await searchBody(context, anchor.find, anchor);
+  if (matches.length === 0) throw new Error(`"${anchor.find}" does not appear in the document.`);
+  if (anchor.occurrence > matches.length) {
+    throw new Error(
+      `"${anchor.find}" appears ${plural(matches.length, "time")}; there is no occurrence ${anchor.occurrence}.`
+    );
+  }
+  const position =
+    matches.length > 1 ? ` (occurrence ${anchor.occurrence} of ${matches.length})` : "";
+  return { range: matches[anchor.occurrence - 1], label: `"${excerpt(anchor.find)}"${position}` };
+}
+
 export function createWordTools(run: WordRun): AnyToolSpec[] {
   const getSelection = defineTool<Record<string, never>>({
     name: "get_selection",
@@ -729,19 +777,105 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
       }),
   });
 
+  const listComments = defineTool<Record<string, never>>({
+    name: "list_comments",
+    description:
+      "Returns the comments of the document: author, date, whether resolved, the commented text and the replies.",
+    parameters: { type: "object", properties: {}, additionalProperties: false },
+    kind: "read",
+    requires: WORD_1_4,
+    parse: () => ({}),
+    execute: () =>
+      run(async (context) => {
+        const comments = context.document.body.getComments();
+        comments.load("id,content,authorName,creationDate,resolved");
+        await context.sync();
+        const shown = comments.items.slice(0, MAX_COMMENTS);
+        const anchors = shown.map((comment) => comment.getRange().load("text"));
+        const replies = shown.map((comment) => comment.replies.load("content,authorName"));
+        await context.sync();
+        return {
+          count: comments.items.length,
+          comments: shown.map((comment, index) => ({
+            id: comment.id,
+            author: comment.authorName,
+            date: isoDate(comment.creationDate),
+            resolved: comment.resolved,
+            text: comment.content,
+            commentedText: clip(anchors[index].text, 300),
+            replies: replies[index].items.map((reply) => ({
+              author: reply.authorName,
+              text: reply.content,
+            })),
+          })),
+          ...(comments.items.length > shown.length ? { truncated: true } : {}),
+        };
+      }),
+  });
+
+  const addComment = defineTool<{ text: string; anchor: CommentAnchor }>({
+    name: "add_comment",
+    description: `Adds a comment in the margin, anchored on a passage: an occurrence of a text (find, plus occurrence when it appears several times) or a whole paragraph. ${PARAGRAPH_NUMBERS} Use comments to suggest or question without changing the text.`,
+    parameters: {
+      type: "object",
+      properties: {
+        text: { type: "string", description: "The comment, in plain text." },
+        find: {
+          type: "string",
+          description: `Text to comment on, within one paragraph, at most ${MAX_SEARCH_LENGTH} characters.`,
+        },
+        occurrence: {
+          type: "integer",
+          minimum: 1,
+          description: "Which occurrence of the text, counted from the start (default 1).",
+        },
+        ...SEARCH_OPTION_PROPERTIES,
+        paragraph: {
+          type: "integer",
+          minimum: 1,
+          description: "Number of the paragraph to comment on, instead of find.",
+        },
+      },
+      required: ["text"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: WORD_1_4,
+    parse: (raw) => ({ text: requireString(raw, "text"), anchor: parseCommentAnchor(raw) }),
+    preview: ({ text, anchor }) =>
+      run(async (context) => {
+        const { label } = await resolveCommentAnchor(context, anchor);
+        return { action: "Add comment", target: label, content: clip(text) };
+      }),
+    execute: ({ text, anchor }) =>
+      run(async (context) => {
+        const { range, label } = await resolveCommentAnchor(context, anchor);
+        range.insertComment(text);
+        await context.sync();
+        return { commented: label };
+      }),
+  });
+
   return [
     getSelection,
     getDocumentText,
     getOutline,
     readParagraphs,
     searchText,
+    listComments,
     replaceSelection,
     insertContent,
     replaceParagraphs,
     insertAfterParagraph,
     deleteParagraphs,
     replaceText,
+    addComment,
   ];
+}
+
+function isoDate(value: Date | string | undefined): string | undefined {
+  const date = value === undefined ? undefined : new Date(value);
+  return date && !isNaN(date.getTime()) ? date.toISOString() : undefined;
 }
 
 function blockRunsOf(block: MarkdownBlock) {

@@ -40,8 +40,34 @@ const STYLE_NAMES: Record<string, string> = {
   ListParagraph: "List Paragraph",
 };
 
+export class FakeComment {
+  resolved = false;
+  creationDate = new Date("2026-12-01T09:30:00Z");
+  replyItems: Array<{ content: string; authorName: string }> = [];
+
+  constructor(
+    readonly id: string,
+    public content: string,
+    readonly authorName: string,
+    readonly range: FakeRange
+  ) {}
+
+  load() {
+    return this;
+  }
+
+  getRange(): FakeRange {
+    return this.range;
+  }
+
+  get replies() {
+    return collection(this.replyItems);
+  }
+}
+
 export class FakeDocument {
   nodes: Node[] = [];
+  comments: FakeComment[] = [];
   /** Search texts received by body.search, as Word gets them. */
   searches: string[] = [];
   changeTrackingMode = "Off";
@@ -389,6 +415,12 @@ export class FakeRange {
     for (const paragraph of this.covered()) paragraph.styleBuiltIn = style;
   }
 
+  insertComment(text: string): FakeComment {
+    const comment = new FakeComment(`c${this.doc.comments.length + 1}`, text, "OpenPane user", this);
+    this.doc.comments.push(comment);
+    return comment;
+  }
+
   delete(): void {
     if (this.start !== this.end) throw new Error("Not supported by the fake: deleting across paragraphs.");
     this.start.removeText(this.startOffset, this.endOffset);
@@ -603,6 +635,9 @@ export function createFakeWord(initial: { paragraphs: ParagraphInit[]; selection
       const table = new FakeTable(doc, rows, columns, values, "Normal");
       doc.insertNode(table, location === "Start" ? 0 : doc.nodes.length);
       return table;
+    },
+    getComments() {
+      return collection(doc.comments);
     },
     /** Word's Find within paragraphs; "^^" stands for a literal "^". */
     search(text: string, options: { matchCase?: boolean; matchWholeWord?: boolean } = {}) {

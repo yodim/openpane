@@ -14,7 +14,7 @@ hosted provider. You bring the endpoint and the key; OpenPane ships with neither
 | Host | Read tools | Write tools |
 |---|---|---|
 | Excel | `get_selection`, `read_range`, `list_sheets` | `write_range`, `set_formula` |
-| Word | `get_selection`, `get_document_text`, `get_outline`, `read_paragraphs`, `search_text` | `replace_selection`, `insert_content`, `replace_paragraphs`, `insert_after_paragraph`, `delete_paragraphs`, `replace_text` |
+| Word | `get_selection`, `get_document_text`, `get_outline`, `read_paragraphs`, `search_text`, `list_comments` | `replace_selection`, `insert_content`, `replace_paragraphs`, `insert_after_paragraph`, `delete_paragraphs`, `replace_text`, `add_comment` |
 | PowerPoint | `get_selected_slide_text`, `list_slides` | `add_text_box`, `add_slide_with_text` |
 
 In Word, the model writes Markdown and OpenPane turns it into native content: headings use the
@@ -24,7 +24,7 @@ first, then the paragraphs it needs, and edits by paragraph number.
 
 Each tool is offered only when the running Office supports the API it needs, so an older version
 gets fewer tools rather than tools that fail. The Word writing tools need WordApi 1.3 (Word 2019 or
-later, Microsoft 365, Word on the web or on Mac).
+later, Microsoft 365, Word on the web or on Mac); comments and tracked changes need WordApi 1.4.
 
 If a model rejects tool calls, OpenPane switches to plain chat for that model and says so.
 
