@@ -4,7 +4,7 @@ import { ProviderError, isAbortError } from "../providers/errors";
 import type { ChatMessage, ChatProvider, ChatResult, ToolCall } from "../providers/types";
 import { AnyToolSpec, ToolPreview, parseToolArguments, toToolDefinitions } from "../tools/common";
 
-export const DEFAULT_MAX_STEPS = 8;
+export const DEFAULT_MAX_STEPS = 20;
 
 export interface ConfirmationRequest {
   call: ToolCall;

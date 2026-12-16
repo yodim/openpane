@@ -126,8 +126,8 @@ describe("runAgent", () => {
     expect(events.some((e) => e.type === "notice" && /3 steps/.test(e.text))).toBe(true);
   });
 
-  it("uses a default step limit of 8", () => {
-    expect(DEFAULT_MAX_STEPS).toBe(8);
+  it("uses a default step limit of 20", () => {
+    expect(DEFAULT_MAX_STEPS).toBe(20);
   });
 
   it("does not run a rejected write and tells the model", async () => {
