@@ -17,6 +17,7 @@ describe("Excel tools", () => {
         "insert_cells",
         "delete_cells",
         "clear_range",
+        "format_range",
         "add_sheet",
         "rename_sheet",
         "delete_sheet",
@@ -360,6 +361,121 @@ describe("Excel tools", () => {
     ]);
     expect(() => clear.parse({ address: "A1", what: "comments" })).toThrow(
       /contents, formats, all/
+    );
+  });
+
+  it("formats cells: number format, font, fill, alignment, borders and widths", async () => {
+    const excel = createFakeExcel();
+    const sheet = excel.sheets[0];
+    sheet.set("A1:B3", [
+      ["Item", "Price"],
+      ["Pen", 1.5],
+      ["Ink", 12],
+    ]);
+    const { tools } = createExcelToolset(excel.run);
+    const format = byName(tools, "format_range");
+    const header = format.parse({
+      address: "A1:B1",
+      bold: true,
+      fillColor: "#dde5f0",
+      fontColor: "#1F3864",
+      horizontalAlignment: "Center",
+      borders: "outside",
+      borderColor: "#808080",
+      autofit: true,
+    });
+    expect(await format.preview!(header)).toEqual({
+      action: "Format cells",
+      target: "A1:B1",
+      content:
+        "bold, font colour #1F3864, fill #DDE5F0, aligned center, outside borders #808080, columns fitted to content",
+    });
+    expect(await format.execute(header)).toEqual({
+      formatted: "Sheet1!A1:B1",
+      format:
+        "bold, font colour #1F3864, fill #DDE5F0, aligned center, outside borders #808080, columns fitted to content",
+    });
+    const log = sheet.formats.map(
+      ({ address, property, value }) => `${address} ${property}=${String(value)}`
+    );
+    expect(log).toEqual([
+      "A1:B1 font.bold=true",
+      "A1:B1 font.color=#1F3864",
+      "A1:B1 fill.color=#DDE5F0",
+      "A1:B1 horizontalAlignment=Center",
+      "A1:B1 borders.EdgeTop.style=Continuous",
+      "A1:B1 borders.EdgeTop.weight=Thin",
+      "A1:B1 borders.EdgeTop.color=#808080",
+      "A1:B1 borders.EdgeBottom.style=Continuous",
+      "A1:B1 borders.EdgeBottom.weight=Thin",
+      "A1:B1 borders.EdgeBottom.color=#808080",
+      "A1:B1 borders.EdgeLeft.style=Continuous",
+      "A1:B1 borders.EdgeLeft.weight=Thin",
+      "A1:B1 borders.EdgeLeft.color=#808080",
+      "A1:B1 borders.EdgeRight.style=Continuous",
+      "A1:B1 borders.EdgeRight.weight=Thin",
+      "A1:B1 borders.EdgeRight.color=#808080",
+      "A1:B1 borders.InsideVertical.style=None",
+      "A1:B1 borders.InsideHorizontal.style=None",
+      "A1:B1 autofitColumns=true",
+    ]);
+
+    sheet.formats = [];
+    expect(
+      await call(tools, "format_range", {
+        address: "B:B",
+        numberFormat: "#,##0.00 €",
+        fillColor: "none",
+        columnWidth: 60,
+      })
+    ).toEqual({
+      formatted: "Sheet1!B:B",
+      format: "number format #,##0.00 €, no fill, column width 60 pt",
+      numberFormatRange: "Sheet1!B1:B3",
+    });
+    expect(sheet.getRange("B1:B3").numberFormat).toEqual([
+      ["#,##0.00 €"],
+      ["#,##0.00 €"],
+      ["#,##0.00 €"],
+    ]);
+    expect(sheet.formats.map((f) => `${f.address} ${f.property}`)).toEqual([
+      "B:B fill.clear",
+      "B:B columnWidth",
+    ]);
+
+    sheet.formats = [];
+    await call(tools, "format_range", {
+      address: "A2:B3",
+      borders: "all",
+      italic: false,
+      wrapText: true,
+      verticalAlignment: "top",
+    });
+    expect(
+      sheet.formats.filter((f) => f.property.endsWith(".style")).map((f) => f.property)
+    ).toEqual([
+      "borders.EdgeTop.style",
+      "borders.EdgeBottom.style",
+      "borders.EdgeLeft.style",
+      "borders.EdgeRight.style",
+      "borders.InsideVertical.style",
+      "borders.InsideHorizontal.style",
+    ]);
+    expect(sheet.formats.slice(0, 3).map((f) => `${f.property}=${String(f.value)}`)).toEqual([
+      "font.italic=false",
+      "verticalAlignment=Top",
+      "wrapText=true",
+    ]);
+  });
+
+  it("refuses formats it cannot apply", () => {
+    const format = byName(createExcelToolset(createFakeExcel().run).tools, "format_range");
+    expect(() => format.parse({ address: "A1" })).toThrow(/at least one format/);
+    expect(() => format.parse({ address: "A1", fillColor: "yellow" })).toThrow(/hex colour/);
+    expect(() => format.parse({ address: "A1", borders: "thick" })).toThrow(/all, outside, none/);
+    expect(() => format.parse({ address: "A1", fontSize: 0 })).toThrow(/from 1 to 409/);
+    expect(() => format.parse({ address: "A1", horizontalAlignment: "justify" })).toThrow(
+      /left, center, right/
     );
   });
 

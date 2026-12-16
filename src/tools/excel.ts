@@ -269,6 +269,173 @@ function parseShift(raw: Record<string, unknown>, allowed: [Shift, Shift]): Shif
 const CLEAR_MODES = { contents: "Contents", formats: "Formats", all: "All" } as const;
 type ClearMode = keyof typeof CLEAR_MODES;
 
+const MAX_FORMAT_CELLS = 100000;
+const H_ALIGN = { left: "Left", center: "Center", right: "Right" } as const;
+const V_ALIGN = { top: "Top", center: "Center", bottom: "Bottom" } as const;
+const BORDERS = ["all", "outside", "none"] as const;
+const EDGES = ["EdgeTop", "EdgeBottom", "EdgeLeft", "EdgeRight"] as const;
+const INSIDE = ["InsideVertical", "InsideHorizontal"] as const;
+
+interface CellFormat {
+  numberFormat?: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  fontColor?: string;
+  /** "#RRGGBB", or null to remove the fill. */
+  fillColor?: string | null;
+  fontSize?: number;
+  fontName?: string;
+  horizontalAlignment?: keyof typeof H_ALIGN;
+  verticalAlignment?: keyof typeof V_ALIGN;
+  wrapText?: boolean;
+  borders?: (typeof BORDERS)[number];
+  borderColor?: string;
+  /** Points. */
+  columnWidth?: number;
+  autofit?: boolean;
+}
+
+const present = (raw: Record<string, unknown>, key: string) =>
+  raw[key] !== undefined && raw[key] !== null;
+
+function parseColor(raw: Record<string, unknown>, key: string): string {
+  const color = requireString(raw, key);
+  if (!/^#[0-9a-f]{6}$/i.test(color)) {
+    throw new ToolArgumentError(`"${key}" must be a hex colour such as "#C00000".`);
+  }
+  return color.toUpperCase();
+}
+
+function parseChoice<T extends string>(
+  raw: Record<string, unknown>,
+  key: string,
+  choices: readonly T[]
+): T {
+  const value = requireString(raw, key).toLowerCase() as T;
+  if (!choices.includes(value)) {
+    throw new ToolArgumentError(`"${key}" must be one of ${choices.join(", ")}.`);
+  }
+  return value;
+}
+
+function parseNumberIn(
+  raw: Record<string, unknown>,
+  key: string,
+  min: number,
+  max: number
+): number {
+  const value = raw[key];
+  if (typeof value !== "number" || !Number.isFinite(value) || value < min || value > max) {
+    throw new ToolArgumentError(`"${key}" must be a number from ${min} to ${max}.`);
+  }
+  return value;
+}
+
+function parseCellFormat(raw: Record<string, unknown>): CellFormat {
+  const format: CellFormat = {};
+  if (present(raw, "numberFormat")) {
+    const code = requireString(raw, "numberFormat");
+    if (code.length > 255) throw new ToolArgumentError('"numberFormat" is too long.');
+    format.numberFormat = code;
+  }
+  for (const key of ["bold", "italic", "underline", "wrapText", "autofit"] as const) {
+    if (present(raw, key)) format[key] = optionalBoolean(raw, key, false);
+  }
+  if (present(raw, "fontColor")) format.fontColor = parseColor(raw, "fontColor");
+  if (present(raw, "fillColor")) {
+    format.fillColor =
+      String(raw.fillColor).toLowerCase() === "none" ? null : parseColor(raw, "fillColor");
+  }
+  if (present(raw, "fontSize")) format.fontSize = parseNumberIn(raw, "fontSize", 1, 409);
+  if (present(raw, "fontName")) format.fontName = requireString(raw, "fontName").trim();
+  if (present(raw, "horizontalAlignment")) {
+    format.horizontalAlignment = parseChoice(
+      raw,
+      "horizontalAlignment",
+      Object.keys(H_ALIGN) as Array<keyof typeof H_ALIGN>
+    );
+  }
+  if (present(raw, "verticalAlignment")) {
+    format.verticalAlignment = parseChoice(
+      raw,
+      "verticalAlignment",
+      Object.keys(V_ALIGN) as Array<keyof typeof V_ALIGN>
+    );
+  }
+  if (present(raw, "borders")) format.borders = parseChoice(raw, "borders", BORDERS);
+  if (present(raw, "borderColor")) format.borderColor = parseColor(raw, "borderColor");
+  if (present(raw, "columnWidth")) format.columnWidth = parseNumberIn(raw, "columnWidth", 0, 1500);
+  if (Object.keys(format).length === 0) {
+    throw new ToolArgumentError("Give at least one format to apply.");
+  }
+  return format;
+}
+
+function describeCellFormat(format: CellFormat): string {
+  const parts: string[] = [];
+  if (format.numberFormat !== undefined) parts.push(`number format ${format.numberFormat}`);
+  const flag = (value: boolean | undefined, name: string) => {
+    if (value !== undefined) parts.push(value ? name : `not ${name}`);
+  };
+  flag(format.bold, "bold");
+  flag(format.italic, "italic");
+  flag(format.underline, "underlined");
+  if (format.fontSize !== undefined) parts.push(`${format.fontSize} pt`);
+  if (format.fontName) parts.push(`font ${format.fontName}`);
+  if (format.fontColor) parts.push(`font colour ${format.fontColor}`);
+  if (format.fillColor !== undefined) {
+    parts.push(format.fillColor === null ? "no fill" : `fill ${format.fillColor}`);
+  }
+  if (format.horizontalAlignment) parts.push(`aligned ${format.horizontalAlignment}`);
+  if (format.verticalAlignment) parts.push(`vertically ${format.verticalAlignment}`);
+  flag(format.wrapText, "wrapped");
+  if (format.borders) {
+    parts.push(
+      format.borders === "none"
+        ? "no borders"
+        : `${format.borders} borders${format.borderColor ? ` ${format.borderColor}` : ""}`
+    );
+  }
+  if (format.columnWidth !== undefined) parts.push(`column width ${format.columnWidth} pt`);
+  if (format.autofit) parts.push("columns fitted to content");
+  return parts.join(", ");
+}
+
+/** Queues the formats that Excel applies to a whole range at once. */
+function applyCellFormat(range: Excel.Range, format: CellFormat): void {
+  const style = range.format;
+  const font = style.font;
+  if (format.bold !== undefined) font.bold = format.bold;
+  if (format.italic !== undefined) font.italic = format.italic;
+  if (format.underline !== undefined) font.underline = format.underline ? "Single" : "None";
+  if (format.fontColor) font.color = format.fontColor;
+  if (format.fontSize !== undefined) font.size = format.fontSize;
+  if (format.fontName) font.name = format.fontName;
+  if (format.fillColor === null) style.fill.clear();
+  else if (format.fillColor) style.fill.color = format.fillColor;
+  if (format.horizontalAlignment) style.horizontalAlignment = H_ALIGN[format.horizontalAlignment];
+  if (format.verticalAlignment) style.verticalAlignment = V_ALIGN[format.verticalAlignment];
+  if (format.wrapText !== undefined) style.wrapText = format.wrapText;
+  if (format.borders) {
+    const edges = format.borders === "outside" ? EDGES : [...EDGES, ...INSIDE];
+    for (const edge of edges) {
+      const border = style.borders.getItem(edge);
+      if (format.borders === "none") {
+        border.style = "None";
+      } else {
+        border.style = "Continuous";
+        border.weight = "Thin";
+        if (format.borderColor) border.color = format.borderColor;
+      }
+    }
+    if (format.borders === "outside") {
+      for (const edge of INSIDE) style.borders.getItem(edge).style = "None";
+    }
+  }
+  if (format.columnWidth !== undefined) style.columnWidth = format.columnWidth;
+}
+
 export function valuesToTsv(values: CellValue[][]): string {
   return values.map((row) => row.map((cell) => String(cell)).join("\t")).join("\n");
 }
@@ -724,6 +891,84 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
       }),
   });
 
+  const formatRange = defineTool<{ address: string; format: CellFormat }>({
+    name: "format_range",
+    description:
+      'Formats cells: number format (an Excel code such as "#,##0.00", "0.0%", "yyyy-mm-dd" or "#,##0 €"), bold, italic, underline, font, size and colour, fill colour, alignment, text wrapping, borders, and column width or fitting the columns to their content. Only the formats given change. On whole columns or rows, the number format goes to the cells in use.',
+    parameters: {
+      type: "object",
+      properties: {
+        address: {
+          type: "string",
+          description: 'A1-style address, e.g. "Sheet1!B2:D20" or "C:C".',
+        },
+        numberFormat: { type: "string", description: "Excel number format code." },
+        bold: { type: "boolean" },
+        italic: { type: "boolean" },
+        underline: { type: "boolean" },
+        fontColor: { type: "string", description: 'Font colour as "#RRGGBB".' },
+        fillColor: { type: "string", description: 'Fill colour as "#RRGGBB", or "none".' },
+        fontSize: { type: "number", minimum: 1, maximum: 409, description: "Points." },
+        fontName: { type: "string" },
+        horizontalAlignment: { type: "string", enum: Object.keys(H_ALIGN) },
+        verticalAlignment: { type: "string", enum: Object.keys(V_ALIGN) },
+        wrapText: { type: "boolean" },
+        borders: {
+          type: "string",
+          enum: [...BORDERS],
+          description: "Thin borders around and between all cells, only around the range, or none.",
+        },
+        borderColor: { type: "string", description: 'Border colour as "#RRGGBB".' },
+        columnWidth: { type: "number", minimum: 0, maximum: 1500, description: "Points." },
+        autofit: { type: "boolean", description: "Fit the column widths to their content." },
+      },
+      required: ["address"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: EXCEL_1_2,
+    parse: (raw) => ({ address: requireString(raw, "address"), format: parseCellFormat(raw) }),
+    preview: ({ address, format }) => ({
+      action: "Format cells",
+      target: address,
+      content: describeCellFormat(format),
+    }),
+    execute: ({ address, format }) =>
+      run(async (context) => {
+        const range = getRange(context, address);
+        let numberFormatRange: string | undefined;
+        if (format.numberFormat !== undefined) {
+          const part = await trimToUsed(context, range);
+          if (part) {
+            part.load("address,rowCount,columnCount");
+            await context.sync();
+            if (part.rowCount * part.columnCount > MAX_FORMAT_CELLS) {
+              throw new ToolArgumentError(
+                `A number format can be set on at most ${MAX_FORMAT_CELLS} cells at once.`
+              );
+            }
+            const code = format.numberFormat;
+            part.numberFormat = Array.from({ length: part.rowCount }, () =>
+              Array.from({ length: part.columnCount }, () => code)
+            );
+            numberFormatRange = part.address;
+          }
+        }
+        applyCellFormat(range, format);
+        // Fit the columns last, once values and number formats are in place.
+        if (format.autofit) range.format.autofitColumns();
+        range.load("address");
+        await context.sync();
+        return {
+          formatted: range.address,
+          format: describeCellFormat(format),
+          ...(numberFormatRange && numberFormatRange !== range.address
+            ? { numberFormatRange }
+            : {}),
+        };
+      }),
+  });
+
   return [
     getSelection,
     readRange,
@@ -733,6 +978,7 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
     insertCells,
     deleteCells,
     clearRange,
+    formatRange,
     addSheet,
     renameSheet,
     deleteSheet,
