@@ -38,6 +38,8 @@ const LOCATION_LABELS: Record<ContentLocation, string> = {
 
 /** Styles, lists and tables. */
 const WORD_1_3: Requirement = { set: "WordApi", version: "1.3" };
+/** Tracked changes and comments. */
+const WORD_1_4: Requirement = { set: "WordApi", version: "1.4" };
 
 const MARKDOWN_HELP =
   "Markdown: # to ###### headings, - or 1. lists (indent for sub-items), | tables |, > quotes, ``` code blocks, **bold**, *italic*, ~~strikethrough~~, `code` and [links](https://...). They become native Word headings, lists and tables.";
@@ -746,13 +748,60 @@ function blockRunsOf(block: MarkdownBlock) {
   return block.type === "paragraph" ? block.runs : [];
 }
 
+/**
+ * Runs a batch with change tracking on, then puts the document's own setting back, so OpenPane's
+ * changes show as tracked changes while the user's tracking choice stays as it was.
+ */
+async function withTracking<T>(
+  context: Word.RequestContext,
+  batch: (context: Word.RequestContext) => Promise<T>
+): Promise<T> {
+  const document = context.document;
+  document.load("changeTrackingMode");
+  await context.sync();
+  if (document.changeTrackingMode !== "Off") return batch(context); // already tracked
+  document.changeTrackingMode = "TrackAll";
+  try {
+    return await batch(context);
+  } finally {
+    document.changeTrackingMode = "Off";
+    await context.sync();
+  }
+}
+
 export function createWordToolset(run: WordRun): HostToolset {
+  let trackChanges = false;
+  let writing = false;
+  const tracked: WordRun = (batch) =>
+    run((context) => (writing && trackChanges ? withTracking(context, batch) : batch(context)));
+  // Every write tool runs its changes through `tracked`; previews and reads never do.
+  const tools = createWordTools(tracked).map((tool) =>
+    tool.kind !== "write"
+      ? tool
+      : {
+          ...tool,
+          execute: async (args: unknown) => {
+            writing = true;
+            try {
+              return await tool.execute(args);
+            } finally {
+              writing = false;
+            }
+          },
+        }
+  );
   return {
     hostName: "Word",
-    tools: createWordTools(run),
+    tools,
     readSelection: async () => {
       const text = await selectionText(run);
       return text === "" ? "" : `Selected text:\n${text}`;
+    },
+    trackChanges: {
+      requires: WORD_1_4,
+      setEnabled: (enabled) => {
+        trackChanges = enabled;
+      },
     },
   };
 }

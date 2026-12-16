@@ -22,6 +22,7 @@ const KEYS = {
   token: `${PREFIX}token`,
   remember: `${PREFIX}remember`,
   approval: `${PREFIX}approval`,
+  trackChanges: `${PREFIX}trackChanges`,
 };
 
 /** Returns window.localStorage when it is usable, otherwise null (private mode, blocked storage). */
@@ -77,6 +78,15 @@ export class SettingsStore {
 
   saveApproval(mode: ApprovalMode): void {
     this.set(KEYS.approval, mode === "auto" ? "auto" : undefined);
+  }
+
+  /** Whether OpenPane's changes are recorded as tracked changes (Word); off by default. */
+  loadTrackChanges(): boolean {
+    return this.get(KEYS.trackChanges) === "true";
+  }
+
+  saveTrackChanges(enabled: boolean): void {
+    this.set(KEYS.trackChanges, enabled ? "true" : undefined);
   }
 
   private get(key: string): string | null {

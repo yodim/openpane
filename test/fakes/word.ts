@@ -44,6 +44,15 @@ export class FakeDocument {
   nodes: Node[] = [];
   /** Search texts received by body.search, as Word gets them. */
   searches: string[] = [];
+  changeTrackingMode = "Off";
+  /** Edits made while change tracking was on, and while it was off. */
+  edits = { tracked: 0, untracked: 0 };
+
+  /** Counts an edit as tracked or not, as Word would record it. */
+  edit(): void {
+    if (this.changeTrackingMode === "Off") this.edits.untracked += 1;
+    else this.edits.tracked += 1;
+  }
   lists = new Map<number, FakeList>();
   nextListId = 1;
   syncs = 0;
@@ -62,6 +71,7 @@ export class FakeDocument {
   }
 
   insertNode(node: Node, index: number): void {
+    this.edit();
     this.nodes.splice(index, 0, node);
     if (node instanceof FakeTable && index === this.nodes.length - 1) {
       this.nodes.push(new FakeParagraph(this));
@@ -210,6 +220,7 @@ export class FakeParagraph {
   }
 
   delete(): void {
+    this.doc.edit();
     this.doc.nodes.splice(this.doc.nodeIndex(this), 1);
   }
 
@@ -223,6 +234,7 @@ export class FakeParagraph {
    */
   insertAt(offset: number, text: string, inherit: "before" | "after" = "before"): number {
     if (text === "") return offset;
+    this.doc.edit();
     const index = this.splitAt(offset);
     const neighbour =
       inherit === "after"
@@ -234,6 +246,7 @@ export class FakeParagraph {
   }
 
   removeText(start: number, end: number): void {
+    if (end > start) this.doc.edit();
     const from = this.splitAt(start);
     const to = this.splitAt(end);
     this.runs.splice(from, to - from);
@@ -250,6 +263,7 @@ export class FakeParagraph {
   }
 
   format(start: number, end: number, format: RunFormat): void {
+    this.doc.edit();
     const from = this.splitAt(start);
     const to = this.splitAt(end);
     for (const run of this.runs.slice(from, to)) Object.assign(run, format);
@@ -619,6 +633,15 @@ export function createFakeWord(initial: { paragraphs: ParagraphInit[]; selection
     document: {
       body,
       getSelection: () => doc.selection,
+      load() {
+        return this;
+      },
+      get changeTrackingMode() {
+        return doc.changeTrackingMode;
+      },
+      set changeTrackingMode(mode: string) {
+        doc.changeTrackingMode = mode;
+      },
     },
     async sync() {
       doc.syncs += 1;

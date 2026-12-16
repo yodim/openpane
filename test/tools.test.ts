@@ -66,6 +66,18 @@ describe("requirement sets", () => {
     expect(supportedTools(tools, throwing).map((t) => t.name)).toEqual(["basic"]);
   });
 
+  it("keeps the tracked changes option only when its requirement set is supported", () => {
+    const setEnabled = () => undefined;
+    const toolset = {
+      hostName: "Word",
+      tools: [],
+      readSelection: async () => "",
+      trackChanges: { requires: { set: "WordApi", version: "1.4" }, setEnabled },
+    };
+    expect(withSupportedTools(toolset, () => true).trackChanges?.setEnabled).toBe(setEnabled);
+    expect(withSupportedTools(toolset, () => false).trackChanges).toBeUndefined();
+  });
+
   it("filters a host tool set and keeps the rest of it", async () => {
     const toolset = { hostName: "Word", tools, readSelection: async () => "sel" };
     const filtered = withSupportedTools(toolset, () => false);
@@ -417,6 +429,55 @@ describe("Word tools", () => {
       await expect(replace.preview!(replace.parse({ find: "zzz", replace: "y" }))).rejects.toThrow(
         /does not appear/
       );
+    });
+  });
+
+  describe("tracked changes", () => {
+    it("records OpenPane's changes as tracked changes and restores the document setting", async () => {
+      const word = createFakeWord({ paragraphs: ["Hello world"], selection: "world" });
+      const toolset = createWordToolset(word.run);
+      expect(toolset.trackChanges?.requires).toEqual({ set: "WordApi", version: "1.4" });
+      toolset.trackChanges!.setEnabled(true);
+      const replace = byName(toolset.tools, "replace_selection");
+      const args = replace.parse({ markdown: "there" });
+      await replace.preview!(args);
+      expect(word.doc.changeTrackingMode).toBe("Off");
+      await replace.execute(args);
+      expect(word.doc.edits).toEqual({ tracked: 2, untracked: 0 });
+      expect(word.doc.changeTrackingMode).toBe("Off");
+
+      toolset.trackChanges!.setEnabled(false);
+      await call(toolset.tools, "insert_content", { markdown: "More", location: "end" });
+      expect(word.doc.edits.untracked).toBeGreaterThan(0);
+    });
+
+    it("leaves tracking on when the user already tracks changes, and restores it after a failure", async () => {
+      const word = createFakeWord({ paragraphs: ["a", { table: [["cell"]] }] });
+      const toolset = createWordToolset(word.run);
+      toolset.trackChanges!.setEnabled(true);
+      word.doc.changeTrackingMode = "TrackMineOnly";
+      await call(toolset.tools, "replace_text", { find: "a", replace: "b" });
+      expect(word.doc.changeTrackingMode).toBe("TrackMineOnly");
+      expect(word.doc.edits.untracked).toBe(0);
+
+      word.doc.changeTrackingMode = "Off";
+      await expect(call(toolset.tools, "delete_paragraphs", { from: 2 })).rejects.toThrow(/in a table/);
+      expect(word.doc.changeTrackingMode).toBe("Off");
+    });
+
+    it("never turns tracking on for reads", async () => {
+      const word = createFakeWord({ paragraphs: ["a"] });
+      let seen = "";
+      const spy = createWordToolset(async (batch) =>
+        word.run(async (context) => {
+          const result = await batch(context);
+          seen = word.doc.changeTrackingMode;
+          return result;
+        })
+      );
+      spy.trackChanges!.setEnabled(true);
+      await call(spy.tools, "get_outline");
+      expect(seen).toBe("Off");
     });
   });
 

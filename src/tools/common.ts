@@ -152,4 +152,10 @@ export interface HostToolset {
   hostName: string;
   tools: AnyToolSpec[];
   readSelection: () => Promise<string>;
+  /** Present when the host can record OpenPane's changes as tracked changes (Word). */
+  trackChanges?: {
+    requires: Requirement;
+    /** Turns tracking of OpenPane's own changes on or off. */
+    setEnabled: (enabled: boolean) => void;
+  };
 }

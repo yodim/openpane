@@ -107,6 +107,9 @@ export interface ChatViewProps {
   toolset: HostToolset;
   approval: ApprovalMode;
   onApprovalChange: (mode: ApprovalMode) => void;
+  /** Shown only when the toolset can record changes as tracked changes. */
+  trackChanges: boolean;
+  onTrackChangesChange: (enabled: boolean) => void;
   onModelChange: (model: string) => void;
   onOpenSettings: () => void;
 }
@@ -432,6 +435,19 @@ export function ChatView(props: ChatViewProps) {
               <option value="manual">Manual: approve changes once per request</option>
               <option value="auto">Auto-accept: apply changes without asking</option>
             </Select>
+          </Tooltip>
+        ) : null}
+        {toolset.trackChanges && toolset.tools.length > 0 ? (
+          <Tooltip
+            content="Word records each change OpenPane makes as a tracked change, which you accept or reject in the Review tab. Your own Track Changes setting is left as it is."
+            relationship="description"
+          >
+            <Switch
+              checked={props.trackChanges}
+              disabled={busy}
+              onChange={(_, data) => props.onTrackChangesChange(data.checked)}
+              label="Track OpenPane's changes"
+            />
           </Tooltip>
         ) : null}
       </div>

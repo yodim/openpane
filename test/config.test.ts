@@ -160,4 +160,13 @@ describe("SettingsStore", () => {
     expect(new SettingsStore(storage).loadApproval()).toBe("manual");
     expect(new SettingsStore(null).loadApproval()).toBe("manual");
   });
+
+  it("keeps tracked changes off by default and remembers the choice", () => {
+    const storage = new MemoryStorage();
+    expect(new SettingsStore(storage).loadTrackChanges()).toBe(false);
+    new SettingsStore(storage).saveTrackChanges(true);
+    expect(new SettingsStore(storage).loadTrackChanges()).toBe(true);
+    new SettingsStore(storage).saveTrackChanges(false);
+    expect(new SettingsStore(storage).loadTrackChanges()).toBe(false);
+  });
 });

@@ -24,6 +24,11 @@ export default function App({ runtime, store, toolset }: AppProps) {
   const [models, setModels] = React.useState<string[]>([]);
   const [modelsError, setModelsError] = React.useState<string | null>(null);
   const [approval, setApproval] = React.useState<ApprovalMode>(() => store.loadApproval());
+  const [trackChanges, setTrackChanges] = React.useState<boolean>(() => store.loadTrackChanges());
+
+  React.useEffect(() => {
+    toolset.trackChanges?.setEnabled(trackChanges);
+  }, [toolset, trackChanges]);
 
   // Fill the model picker from GET {baseUrl}/models whenever the connection changes.
   React.useEffect(() => {
@@ -60,6 +65,11 @@ export default function App({ runtime, store, toolset }: AppProps) {
     store.saveApproval(mode);
   }
 
+  function changeTrackChanges(enabled: boolean) {
+    setTrackChanges(enabled);
+    store.saveTrackChanges(enabled);
+  }
+
   function save(next: EffectiveSettings) {
     store.save({
       baseUrl: next.baseUrlLocked ? undefined : next.baseUrl,
@@ -93,6 +103,8 @@ export default function App({ runtime, store, toolset }: AppProps) {
       toolset={toolset}
       approval={approval}
       onApprovalChange={changeApproval}
+      trackChanges={trackChanges}
+      onTrackChangesChange={changeTrackChanges}
       onModelChange={changeModel}
       onOpenSettings={() => setView("settings")}
     />

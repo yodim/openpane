@@ -31,7 +31,20 @@ export function withSupportedTools(
   toolset: HostToolset,
   isSupported: RequirementCheck
 ): HostToolset {
-  return { ...toolset, tools: supportedTools(toolset.tools, isSupported) };
+  const { trackChanges, ...rest } = toolset;
+  let tracking = false;
+  if (trackChanges) {
+    try {
+      tracking = isSupported(trackChanges.requires.set, trackChanges.requires.version);
+    } catch {
+      tracking = false;
+    }
+  }
+  return {
+    ...rest,
+    tools: supportedTools(toolset.tools, isSupported),
+    ...(tracking ? { trackChanges } : {}),
+  };
 }
 
 /** Tool set for the running host. Office.js globals are only touched here and in tools/. */
