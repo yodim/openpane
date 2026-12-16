@@ -296,6 +296,11 @@ export class FakeSlide {
   delete(): void {
     this.list.splice(this.list.indexOf(this), 1);
   }
+
+  moveTo(index: number): void {
+    this.list.splice(this.list.indexOf(this), 1);
+    this.list.splice(index, 0, this);
+  }
 }
 
 const TITLE = { left: 60, top: 30, width: 840, height: 80 };

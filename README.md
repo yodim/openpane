@@ -15,16 +15,24 @@ hosted provider. You bring the endpoint and the key; OpenPane ships with neither
 |---|---|---|
 | Excel | `get_selection`, `read_range`, `list_sheets` | `write_range`, `set_formula` |
 | Word | `get_selection`, `get_document_text`, `get_outline`, `read_paragraphs`, `search_text`, `list_comments` | `replace_selection`, `insert_content`, `replace_paragraphs`, `insert_after_paragraph`, `delete_paragraphs`, `replace_text`, `add_comment`, `set_paragraph_style`, `format_text` |
-| PowerPoint | `get_selected_slide_text`, `list_slides` | `add_text_box`, `add_slide_with_text` |
+| PowerPoint | `get_selected_slide_text`, `list_slides`, `read_slide`, `list_layouts` | `add_slides`, `add_text_box`, `set_shape_text`, `delete_shape`, `delete_slides` |
 
 In Word, the model writes Markdown and OpenPane turns it into native content: headings use the
 Heading 1 to 6 styles, lists become Word lists, tables become Word tables, and bold, italic and
 links are kept. In a long document the model reads the outline (headings with paragraph numbers)
 first, then the paragraphs it needs, and edits by paragraph number.
 
+In PowerPoint, new slides use the layouts of the presentation's template: the title and body go
+into the layout's placeholders, so they take the template's fonts, colours and positions, and
+several slides can be added in one step. Lines starting with "- " become real bullets. The model
+reads a slide shape by shape and edits or deletes shapes and slides by their id and number.
+
 Each tool is offered only when the running Office supports the API it needs, so an older version
 gets fewer tools rather than tools that fail. The Word writing tools need WordApi 1.3 (Word 2019 or
 later, Microsoft 365, Word on the web or on Mac); comments and tracked changes need WordApi 1.4.
+The PowerPoint tools need PowerPointApi 1.4 and reading the selected slides needs 1.5. With 1.8,
+OpenPane recognises placeholders by type and can insert slides after a given slide; without it,
+placeholders are recognised by position and size, and new slides go at the end.
 
 If a model rejects tool calls, OpenPane switches to plain chat for that model and says so.
 

@@ -997,8 +997,8 @@ describe("PowerPoint tools", () => {
     const { tools } = createPowerPointToolset(createFakePowerPoint().run);
     expectToolset(
       tools,
-      ["get_selected_slide_text", "list_slides", "read_slide"],
-      ["add_text_box", "add_slide_with_text", "set_shape_text", "delete_shape", "delete_slides"]
+      ["get_selected_slide_text", "list_slides", "read_slide", "list_layouts"],
+      ["add_slides", "add_text_box", "set_shape_text", "delete_shape", "delete_slides"]
     );
     expect(byName(tools, "get_selected_slide_text").requires).toEqual({
       set: "PowerPointApi",
@@ -1159,19 +1159,132 @@ describe("PowerPoint tools", () => {
     expect(() => removeSlides.parse({ from: 2, to: 1 })).toThrow(ToolArgumentError);
   });
 
-  it("adds a slide at the end with a title and a body", async () => {
+  it("lists the template's layouts with their placeholders and use", async () => {
+    const expected = {
+      layouts: [
+        { name: "Title Slide", title: true, body: "subtitle", usedBy: 1 },
+        { name: "Title and Content", title: true, body: "body", usedBy: 1 },
+        { name: "Title Only", title: true, body: "none", usedBy: 0 },
+        { name: "Blank", title: false, body: "none", usedBy: 0 },
+      ],
+    };
+    // Same answer from placeholder types (1.8) and from position and size.
+    for (const isSupported of [undefined, supports("1.8")]) {
+      const { tools } = createPowerPointToolset(createFakePowerPoint().run, isSupported);
+      expect(await call(tools, "list_layouts")).toEqual(expected);
+    }
+  });
+
+  it("adds slides from the deck's layouts and fills their placeholders", async () => {
     const ppt = createFakePowerPoint();
     const { tools } = createPowerPointToolset(ppt.run);
-    expect(
-      await call(tools, "add_slide_with_text", { title: "Next steps", body: "Hire\nShip" })
-    ).toEqual({
-      added: true,
-      slideIndex: 3,
+    const add = byName(tools, "add_slides");
+    const args = add.parse({
+      slides: [
+        { title: "Next steps", body: "- Hire\n- **Ship**" },
+        { title: "Questions?" },
+        { layout: "title slide", title: "Thanks", body: "The team" },
+      ],
     });
-    const texts = ppt.slides[2].shapeItems
-      .filter((s) => s.type === "TextBox")
-      .map((s) => s.textFrame.text);
-    expect(texts).toEqual(["Next steps", "Hire\nShip"]);
+    expect(add.parameters.properties).not.toHaveProperty("afterSlide");
+    expect(await add.preview!(args)).toEqual({
+      action: "Add slides",
+      target: "3 new slides at the end of the presentation",
+      content:
+        "Slide 3 (Title and Content)\nNext steps\n- Hire\n- **Ship**\n\nSlide 4 (Title Only)\nQuestions?\n\nSlide 5 (Title Slide)\nThanks\nThe team",
+    });
+    const result = (await add.execute(args)) as { slides: Array<Record<string, unknown>> };
+    expect(ppt.slides.map((slide) => slide.layout.name)).toEqual([
+      "Title Slide",
+      "Title and Content",
+      "Title and Content",
+      "Title Only",
+      "Title Slide",
+    ]);
+    const [content, titleOnly, closing] = ppt.slides.slice(2);
+    expect(result).toEqual({
+      added: "3 slides",
+      slides: [
+        {
+          slideIndex: 3,
+          layout: "Title and Content",
+          titleShapeId: content.shapeItems[0].id,
+          bodyShapeId: content.shapeItems[1].id,
+        },
+        { slideIndex: 4, layout: "Title Only", titleShapeId: titleOnly.shapeItems[0].id },
+        {
+          slideIndex: 5,
+          layout: "Title Slide",
+          titleShapeId: closing.shapeItems[0].id,
+          bodyShapeId: closing.shapeItems[1].id,
+        },
+      ],
+    });
+    expect(content.shapeItems[0].textFrame.text).toBe("Next steps");
+    expect(content.shapeItems[1].textFrame.describe()).toEqual(["•0 Hire", "•0 Ship"]);
+    expect(content.shapeItems[1].textFrame.formatted("bold")).toEqual(["Ship"]);
+    expect(closing.shapeItems.map((shape) => shape.textFrame.text)).toEqual(["Thanks", "The team"]);
+    expect(titleOnly.shapeItems.every((shape) => shape.type === "Placeholder")).toBe(true);
+  });
+
+  it("puts text in text boxes when the layout has no placeholder for it", async () => {
+    const ppt = createFakePowerPoint();
+    const { tools } = createPowerPointToolset(ppt.run);
+    await call(tools, "add_slides", {
+      slides: [{ layout: "Blank", title: "Big idea", body: "Detail" }],
+    });
+    const boxes = ppt.slides[2].shapeItems;
+    expect(boxes.map((shape) => [shape.type, shape.textFrame.text])).toEqual([
+      ["TextBox", "Big idea"],
+      ["TextBox", "Detail"],
+    ]);
+    expect(boxes[0].textFrame.formatted("size", 32)).toEqual(["Big idea"]);
+    expect(boxes[0].textFrame.formatted("bold")).toEqual(["Big idea"]);
+    expect(boxes[1].textFrame.formatted("size", 20)).toEqual(["Detail"]);
+  });
+
+  it("places new slides after a given slide when PowerPoint can move slides", async () => {
+    const ppt = createFakePowerPoint();
+    const { tools } = createPowerPointToolset(ppt.run, supports("1.8"));
+    const add = byName(tools, "add_slides");
+    expect(add.parameters.properties).toHaveProperty("afterSlide");
+    const args = add.parse({ afterSlide: 1, slides: [{ title: "A" }, { title: "B" }] });
+    expect((await add.preview!(args)).target).toBe("2 new slides after slide 1");
+    const result = (await add.execute(args)) as { slides: Array<{ slideIndex: number }> };
+    expect(result.slides.map((slide) => slide.slideIndex)).toEqual([2, 3]);
+    expect(ppt.slides.map((slide) => slide.shapeItems[0].textFrame.text)).toEqual([
+      "Quarterly review",
+      "A",
+      "B",
+      "Agenda",
+    ]);
+    expect(
+      (await add.preview!(add.parse({ afterSlide: 0, slides: [{ title: "C" }] }))).target
+    ).toBe("1 new slide at the beginning of the presentation");
+    await expect(
+      call(tools, "add_slides", { afterSlide: 9, slides: [{ title: "C" }] })
+    ).rejects.toThrow(/no slide 9/);
+  });
+
+  it("refuses unknown layouts and malformed slide lists", async () => {
+    const { tools } = createPowerPointToolset(createFakePowerPoint().run);
+    const add = byName(tools, "add_slides");
+    await expect(
+      add.preview!(add.parse({ slides: [{ layout: "Fancy", title: "x" }] }))
+    ).rejects.toThrow(
+      /no layout named "Fancy". Layouts: "Title Slide", "Title and Content", "Title Only", "Blank"/
+    );
+    expect(() => add.parse({ slides: [] })).toThrow(ToolArgumentError);
+    expect(() => add.parse({ slides: [{}] })).toThrow(/needs a title, a body or a layout/);
+    expect(() => add.parse({ slides: [{ title: 3 }] })).toThrow(
+      /slides\[0\].title must be a string/
+    );
+    expect(() => add.parse({ slides: Array.from({ length: 21 }, () => ({ title: "x" })) })).toThrow(
+      /At most 20/
+    );
+    expect(add.parse({ slides: [{ layout: "Blank" }] })).toEqual({
+      slides: [{ layout: "Blank", title: "", body: "" }],
+    });
   });
 
   it("adds a text box with bullets to an existing slide and refuses a missing one", async () => {

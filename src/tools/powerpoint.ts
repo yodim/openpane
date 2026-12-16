@@ -26,6 +26,8 @@ const PPT_1_5: Requirement = { set: "PowerPointApi", version: "1.5" };
 export interface PowerPointFeatures {
   /** Placeholder types (title, body...), PowerPointApi 1.8. Without them, position and size decide. */
   placeholderTypes: boolean;
+  /** Moving slides, PowerPointApi 1.8. Without it, new slides go at the end. */
+  moveSlides: boolean;
   /** Paragraph indent levels for sub-bullets, PowerPointApi 1.10. Without them, levels flatten. */
   indentLevels: boolean;
 }
@@ -38,13 +40,19 @@ export function powerPointFeatures(isSupported: RequirementCheck): PowerPointFea
       return false;
     }
   };
-  return { placeholderTypes: check("1.8"), indentLevels: check("1.10") };
+  return { placeholderTypes: check("1.8"), moveSlides: check("1.8"), indentLevels: check("1.10") };
 }
 
 const TEXT_SHAPE_TYPES = new Set(["GeometricShape", "TextBox", "Placeholder", "Callout"]);
 const TITLE_TYPES = new Set(["Title", "CenterTitle", "VerticalTitle"]);
 const BODY_TYPES = new Set(["Body", "Content", "VerticalBody", "VerticalContent"]);
 const SNIPPET_CHARS = 120;
+const MAX_NEW_SLIDES = 20;
+const NO_FEATURES: PowerPointFeatures = {
+  placeholderTypes: false,
+  moveSlides: false,
+  indentLevels: false,
+};
 const CODE_FONT = "Consolas";
 
 export const SLIDE_TEXT_HELP =
@@ -134,36 +142,52 @@ async function loadPlaceholderTypes(
   return types;
 }
 
-/** Loads the shapes of a slide or layout with their geometry, and optionally their text. */
+/** Loads the shapes of several slides or layouts with their geometry, and optionally their text. */
+async function describeMany(
+  context: PowerPoint.RequestContext,
+  collections: PowerPoint.ShapeCollection[],
+  features: PowerPointFeatures,
+  withText = true
+): Promise<Array<{ shapes: PowerPoint.Shape[]; infos: ShapeInfo[] }>> {
+  for (const collection of collections) {
+    collection.load("items/id,items/name,items/type,items/left,items/top,items/width,items/height");
+  }
+  await context.sync();
+  const groups = collections.map((collection) => collection.items);
+  const all = groups.flat();
+  const texts = withText ? await loadTexts(context, all) : [];
+  const placeholders = await loadPlaceholderTypes(context, all, features);
+  let offset = 0;
+  return groups.map((shapes) => {
+    const infos = shapes.map((shape, i) => ({
+      id: shape.id,
+      name: shape.name,
+      type: String(shape.type),
+      ...(placeholders[offset + i] !== undefined ? { placeholder: placeholders[offset + i] } : {}),
+      left: Math.round(shape.left),
+      top: Math.round(shape.top),
+      width: Math.round(shape.width),
+      height: Math.round(shape.height),
+      ...(texts[offset + i] !== undefined ? { text: texts[offset + i] } : {}),
+    }));
+    offset += shapes.length;
+    return { shapes, infos };
+  });
+}
+
 async function describeShapes(
   context: PowerPoint.RequestContext,
   collection: PowerPoint.ShapeCollection,
-  features: PowerPointFeatures,
-  withText = true
+  features: PowerPointFeatures
 ): Promise<{ shapes: PowerPoint.Shape[]; infos: ShapeInfo[] }> {
-  collection.load("items/id,items/name,items/type,items/left,items/top,items/width,items/height");
-  await context.sync();
-  const shapes = collection.items;
-  const texts = withText ? await loadTexts(context, shapes) : [];
-  const placeholders = await loadPlaceholderTypes(context, shapes, features);
-  const infos = shapes.map((shape, index) => ({
-    id: shape.id,
-    name: shape.name,
-    type: String(shape.type),
-    ...(placeholders[index] !== undefined ? { placeholder: placeholders[index] } : {}),
-    left: Math.round(shape.left),
-    top: Math.round(shape.top),
-    width: Math.round(shape.width),
-    height: Math.round(shape.height),
-    ...(texts[index] !== undefined ? { text: texts[index] } : {}),
-  }));
-  return { shapes, infos };
+  return (await describeMany(context, [collection], features))[0];
 }
 
 /**
  * Finds the title and body placeholders among shapes. With placeholder types this is exact; without
  * them, the title is the highest placeholder and the body the largest other one, ignoring the thin
- * footer, date and slide number strips at the bottom.
+ * footer, date and slide number strips at the bottom. A body no larger than the title is taken for
+ * a subtitle, as on title slides.
  */
 export function classifyPlaceholders(infos: ShapeInfo[]): {
   title?: number;
@@ -197,7 +221,152 @@ export function classifyPlaceholders(infos: ShapeInfo[]): {
   const rest = main.filter((i) => i !== title);
   const body =
     rest.length === 0 ? undefined : rest.reduce((best, i) => (area(i) > area(best) ? i : best));
-  return { title, body };
+  return {
+    title,
+    body,
+    ...(body !== undefined && area(body) <= area(title) ? { subtitle: true } : {}),
+  };
+}
+
+export interface LayoutInfo {
+  id: string;
+  name: string;
+  masterId: string;
+  master: string;
+  title: boolean;
+  /** The main text placeholder: a body (bullets) or a subtitle. */
+  body: "body" | "subtitle" | "none";
+  /** Number of slides that use the layout. */
+  usedBy: number;
+}
+
+interface LayoutCatalog {
+  layouts: LayoutInfo[];
+  masterCount: number;
+  /** Master of the last slide, where new slides look for their layout first. */
+  masterId?: string;
+  slideCount: number;
+}
+
+async function loadLayouts(
+  context: PowerPoint.RequestContext,
+  features: PowerPointFeatures
+): Promise<LayoutCatalog> {
+  const masters = context.presentation.slideMasters;
+  masters.load("items/id,items/name");
+  const slides = context.presentation.slides;
+  slides.load("items/layout/id,items/slideMaster/id");
+  await context.sync();
+  for (const master of masters.items) master.layouts.load("items/id,items/name");
+  await context.sync();
+  const entries = masters.items.flatMap((master) =>
+    master.layouts.items.map((layout) => ({ master, layout }))
+  );
+  const described = await describeMany(
+    context,
+    entries.map(({ layout }) => layout.shapes),
+    features,
+    false
+  );
+  const layouts = entries.map(({ master, layout }, index) => {
+    const roles = classifyPlaceholders(described[index].infos);
+    const body: LayoutInfo["body"] =
+      roles.body === undefined ? "none" : roles.subtitle ? "subtitle" : "body";
+    return {
+      id: layout.id,
+      name: layout.name,
+      masterId: master.id,
+      master: master.name,
+      title: roles.title !== undefined,
+      body,
+      usedBy: slides.items.filter((slide) => slide.layout.id === layout.id).length,
+    };
+  });
+  const last = slides.items[slides.items.length - 1];
+  return {
+    layouts,
+    masterCount: masters.items.length,
+    masterId: last ? last.slideMaster.id : masters.items[0]?.id,
+    slideCount: slides.items.length,
+  };
+}
+
+/** Finds a layout by name (case ignored), in the current master first. */
+function findLayout(catalog: LayoutCatalog, name: string): LayoutInfo {
+  const wanted = name.trim().toLowerCase();
+  const matches = catalog.layouts.filter((layout) => layout.name.trim().toLowerCase() === wanted);
+  if (matches.length === 0) {
+    const names = [...new Set(catalog.layouts.map((layout) => `"${layout.name}"`))].join(", ");
+    throw new Error(
+      `There is no layout named "${name}". Layouts: ${names || "none"}. Call list_layouts for details.`
+    );
+  }
+  return matches.find((layout) => layout.masterId === catalog.masterId) ?? matches[0];
+}
+
+/**
+ * Picks a layout for a slide that names none: one with a title and a body for a slide with body
+ * text, one with only a title otherwise; among those, the one the deck uses most.
+ */
+function defaultLayout(catalog: LayoutCatalog, needsBody: boolean): LayoutInfo | undefined {
+  const current = catalog.layouts.filter((layout) => layout.masterId === catalog.masterId);
+  const pool = current.length > 0 ? current : catalog.layouts;
+  const tiers: Array<(layout: LayoutInfo) => boolean> = needsBody
+    ? [
+        (layout) => layout.title && layout.body === "body",
+        (layout) => layout.body === "body",
+        (layout) => layout.title && layout.body === "subtitle",
+      ]
+    : [(layout) => layout.title && layout.body === "none", (layout) => layout.title];
+  for (const test of tiers) {
+    const matching = pool.filter(test);
+    if (matching.length > 0) {
+      return matching.reduce((best, layout) => (layout.usedBy > best.usedBy ? layout : best));
+    }
+  }
+  return undefined;
+}
+
+interface NewSlide {
+  layout?: string;
+  title: string;
+  body: string;
+}
+
+function chooseLayout(catalog: LayoutCatalog, slide: NewSlide): LayoutInfo | undefined {
+  return slide.layout !== undefined
+    ? findLayout(catalog, slide.layout)
+    : defaultLayout(catalog, slide.body.trim() !== "");
+}
+
+function parseNewSlides(raw: Record<string, unknown>): NewSlide[] {
+  const list = raw.slides;
+  if (!Array.isArray(list) || list.length === 0) {
+    throw new ToolArgumentError('"slides" must be a non-empty array.');
+  }
+  if (list.length > MAX_NEW_SLIDES) {
+    throw new ToolArgumentError(`At most ${MAX_NEW_SLIDES} slides can be added in one call.`);
+  }
+  return list.map((item, index) => {
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      throw new ToolArgumentError(`slides[${index}] must be an object.`);
+    }
+    const entry = item as Record<string, unknown>;
+    const text = (key: string) => {
+      const value = entry[key];
+      if (value === undefined || value === null) return "";
+      if (typeof value !== "string") {
+        throw new ToolArgumentError(`slides[${index}].${key} must be a string.`);
+      }
+      return value;
+    };
+    const layout = text("layout").trim();
+    const slide = { title: text("title"), body: text("body"), ...(layout ? { layout } : {}) };
+    if (!layout && slide.title.trim() === "" && slide.body.trim() === "") {
+      throw new ToolArgumentError(`slides[${index}] needs a title, a body or a layout.`);
+    }
+    return slide;
+  });
 }
 
 /**
@@ -312,12 +481,40 @@ function parseShapeId(raw: Record<string, unknown>): string {
   return requireString(raw, "shapeId").trim();
 }
 
+interface TextBoxStyle {
+  geometry: { left: number; top: number; width: number; height: number };
+  size: number;
+  bold?: boolean;
+}
+
+/** Text boxes for slides whose layout lacks a title or body placeholder. */
+const TITLE_BOX: TextBoxStyle = {
+  geometry: { left: 40, top: 30, width: 880, height: 70 },
+  size: 32,
+  bold: true,
+};
+const BODY_BOX: TextBoxStyle = {
+  geometry: { left: 40, top: 120, width: 880, height: 380 },
+  size: 20,
+};
+
+/** Checks where new slides go and returns the number of slides before them. */
+function checkPosition(afterSlide: number | undefined, slideCount: number): number {
+  if (afterSlide === undefined) return slideCount;
+  if (afterSlide > slideCount) {
+    throw new Error(
+      `There is no slide ${afterSlide}; the presentation has ${plural(slideCount, "slide")}.`
+    );
+  }
+  return afterSlide;
+}
+
 const SLIDE_INDEX = { type: "integer", minimum: 1, description: "Slide number, from 1." };
 const SHAPE_ID = { type: "string", description: "Shape id, as read_slide returns it." };
 
 export function createPowerPointTools(
   run: PowerPointRun,
-  features: PowerPointFeatures = { placeholderTypes: false, indentLevels: false }
+  features: PowerPointFeatures = NO_FEATURES
 ): AnyToolSpec[] {
   const getSelectedSlideText = defineTool<Record<string, never>>({
     name: "get_selected_slide_text",
@@ -569,63 +766,186 @@ export function createPowerPointTools(
     }
   );
 
-  const addSlideWithText = defineTool<{ title: string; body: string }>({
-    name: "add_slide_with_text",
-    description: "Adds a new slide at the end of the presentation with a title and a body text.",
+  const listLayouts = defineTool<Record<string, never>>({
+    name: "list_layouts",
+    description:
+      "Lists the slide layouts of the presentation's template: name, whether the layout has a title placeholder, its main text placeholder (body for bullets, subtitle, or none), and how many slides use it. Use the names with add_slides.",
+    parameters: { type: "object", properties: {}, additionalProperties: false },
+    kind: "read",
+    requires: PPT_1_4,
+    parse: () => ({}),
+    execute: () =>
+      run(async (context) => {
+        const catalog = await loadLayouts(context, features);
+        return {
+          layouts: catalog.layouts.map((layout) => ({
+            name: layout.name,
+            ...(catalog.masterCount > 1 ? { master: layout.master } : {}),
+            title: layout.title,
+            body: layout.body,
+            usedBy: layout.usedBy,
+          })),
+        };
+      }),
+  });
+
+  const addSlides = defineTool<{ slides: NewSlide[]; afterSlide?: number }>({
+    name: "add_slides",
+    description: `Adds one or more slides (up to ${MAX_NEW_SLIDES}) ${
+      features.moveSlides ? "after a given slide or " : ""
+    }at the end of the presentation. Each slide uses a layout of the presentation's template, and its title and body go into the layout's placeholders, so the slides match the template. Call list_layouts first to see the layout names. Without a layout, the layout with a title and a body that the deck uses most is chosen (one with only a title when there is no body). ${SLIDE_TEXT_HELP}`,
     parameters: {
       type: "object",
       properties: {
-        title: { type: "string", description: "Slide title." },
-        body: { type: "string", description: "Body text. Use new lines for separate points." },
+        slides: {
+          type: "array",
+          minItems: 1,
+          maxItems: MAX_NEW_SLIDES,
+          items: {
+            type: "object",
+            properties: {
+              layout: { type: "string", description: "Layout name, as list_layouts returns it." },
+              title: { type: "string", description: "Slide title." },
+              body: { type: "string", description: "Body text or bullets." },
+            },
+            additionalProperties: false,
+          },
+        },
+        ...(features.moveSlides
+          ? {
+              afterSlide: {
+                type: "integer",
+                minimum: 0,
+                description:
+                  "Put the new slides after this slide number; 0 puts them first. Default: at the end.",
+              },
+            }
+          : {}),
       },
-      required: ["title", "body"],
+      required: ["slides"],
       additionalProperties: false,
     },
     kind: "write",
     requires: PPT_1_4,
-    parse: (raw) => ({
-      title: requireString(raw, "title"),
-      body: requireString(raw, "body", { allowEmpty: true }),
-    }),
-    preview: ({ title, body }) => ({
-      action: "Add slide",
-      target: "New slide at the end of the presentation",
-      content: clip(`${title}\n\n${body}`),
-    }),
-    execute: ({ title, body }) =>
+    parse: (raw) => {
+      const slides = parseNewSlides(raw);
+      const hasPosition =
+        features.moveSlides && raw.afterSlide !== undefined && raw.afterSlide !== null;
+      return {
+        slides,
+        ...(hasPosition ? { afterSlide: requireInteger(raw, "afterSlide", 0) } : {}),
+      };
+    },
+    preview: ({ slides, afterSlide }) =>
       run(async (context) => {
-        context.presentation.slides.add();
-        await context.sync();
-        const slides = await loadSlides(context);
-        const slide = slides[slides.length - 1];
-        const titleBox = slide.shapes.addTextBox(title, {
-          left: 40,
-          top: 30,
-          width: 880,
-          height: 70,
+        const catalog = await loadLayouts(context, features);
+        const first = checkPosition(afterSlide, catalog.slideCount) + 1;
+        const blocks = slides.map((slide, i) => {
+          const layout = chooseLayout(catalog, slide);
+          const heading = `Slide ${first + i}${layout ? ` (${layout.name})` : ""}`;
+          return [heading, slide.title.trim(), slide.body.trim()].filter(Boolean).join("\n");
         });
-        titleBox.textFrame.textRange.font.size = 32;
-        titleBox.textFrame.textRange.font.bold = true;
-        if (body.trim() !== "") {
-          const bodyBox = slide.shapes.addTextBox(body, {
-            left: 40,
-            top: 120,
-            width: 880,
-            height: 380,
-          });
-          bodyBox.textFrame.textRange.font.size = 20;
+        const count = plural(slides.length, "new slide");
+        return {
+          action: slides.length === 1 ? "Add slide" : "Add slides",
+          target:
+            afterSlide === undefined || afterSlide === catalog.slideCount
+              ? `${count} at the end of the presentation`
+              : afterSlide === 0
+                ? `${count} at the beginning of the presentation`
+                : `${count} after slide ${afterSlide}`,
+          content: clip(blocks.join("\n\n")),
+        };
+      }),
+    execute: ({ slides: specs, afterSlide }) =>
+      run(async (context) => {
+        const catalog = await loadLayouts(context, features);
+        const position = checkPosition(afterSlide, catalog.slideCount);
+        const layouts = specs.map((spec) => chooseLayout(catalog, spec));
+        for (const layout of layouts) {
+          context.presentation.slides.add(
+            layout ? { layoutId: layout.id, slideMasterId: layout.masterId } : undefined
+          );
         }
         await context.sync();
-        return { added: true, slideIndex: slides.length };
+        const created = (await loadSlides(context)).slice(catalog.slideCount);
+        const described = await describeMany(
+          context,
+          created.map((slide) => slide.shapes),
+          features,
+          false
+        );
+        const results = [];
+        for (const [i, spec] of specs.entries()) {
+          const { shapes, infos } = described[i];
+          const roles = classifyPlaceholders(infos);
+          const slide = created[i];
+          const result: Record<string, unknown> = {
+            slideIndex: position + i + 1,
+            ...(layouts[i] ? { layout: layouts[i]?.name } : {}),
+          };
+          if (spec.title.trim() !== "") {
+            result.titleShapeId = await fillText(
+              context,
+              slide,
+              shapes,
+              roles.title,
+              spec.title,
+              TITLE_BOX
+            );
+          }
+          if (spec.body.trim() !== "") {
+            result.bodyShapeId = await fillText(
+              context,
+              slide,
+              shapes,
+              roles.body,
+              spec.body,
+              BODY_BOX
+            );
+          }
+          results.push(result);
+        }
+        if (position < catalog.slideCount) {
+          created.forEach((slide, i) => slide.moveTo(position + i));
+        }
+        await context.sync();
+        return { added: plural(specs.length, "slide"), slides: results };
       }),
   });
+
+  /** Writes text into a placeholder, or into a new text box when the layout has none. */
+  async function fillText(
+    context: PowerPoint.RequestContext,
+    slide: PowerPoint.Slide,
+    shapes: PowerPoint.Shape[],
+    placeholder: number | undefined,
+    text: string,
+    box: TextBoxStyle
+  ): Promise<string> {
+    const paragraphs = parseSlideText(text);
+    let shape = placeholder === undefined ? undefined : shapes[placeholder];
+    if (!shape) {
+      shape = slide.shapes.addTextBox("", box.geometry);
+      shape.load("id");
+    }
+    await writeShapeText(context, shape.textFrame.textRange, paragraphs, features);
+    if (placeholder === undefined) {
+      const font = shape.textFrame.textRange.font;
+      font.size = box.size;
+      if (box.bold) font.bold = true;
+    }
+    await context.sync();
+    return shape.id;
+  }
 
   return [
     getSelectedSlideText,
     listSlides,
     readSlide,
+    listLayouts,
+    addSlides,
     addTextBox,
-    addSlideWithText,
     setShapeText,
     deleteShape,
     deleteSlides,
