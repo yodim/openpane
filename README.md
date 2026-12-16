@@ -24,7 +24,10 @@ first, then the paragraphs it needs, and edits by paragraph number.
 
 In Excel, the model sees formulas next to values, the range in use on each sheet and its tables
 and charts. A formula entered over a range is filled as Excel fills it: relative references shift
-from one cell to the next.
+from one cell to the next. It can also format cells (number formats, fonts, fills, borders, column
+widths), insert or delete rows and columns, manage sheets, turn ranges into tables, sort and
+filter, add charts and add conditional formatting. Deleting and clearing show the cells that will
+go in the confirmation card.
 
 In PowerPoint, new slides use the layouts of the presentation's template: the title and body go
 into the layout's placeholders, so they take the template's fonts, colours and positions, and
@@ -36,6 +39,7 @@ and alignment of a shape's text or of a word in it.
 Each tool is offered only when the running Office supports the API it needs, so an older version
 gets fewer tools rather than tools that fail. The Word writing tools need WordApi 1.3 (Word 2019 or
 later, Microsoft 365, Word on the web or on Mac); comments and tracked changes need WordApi 1.4.
+The Excel tools need ExcelApi 1.2 (Excel 2016 or later) and conditional formatting needs 1.6.
 The PowerPoint tools need PowerPointApi 1.4 and reading the selected slides needs 1.5. With 1.8,
 OpenPane recognises placeholders by type and can insert slides after a given slide; without it,
 placeholders are recognised by position and size, and new slides go at the end. Sub-bullets need

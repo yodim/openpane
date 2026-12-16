@@ -17,6 +17,14 @@ const TOOL_GUIDANCE: Array<{ tools: string[]; text: string }> = [
     text: "Write document content in Markdown (headings, lists, tables, bold, italic, links): it becomes native Word formatting. Do not repeat the written content in your reply; say briefly what you changed.",
   },
   {
+    tools: ["list_sheets", "read_range"],
+    text: "In Excel, call list_sheets first to find the data (the range in use on each sheet, its tables and charts), then read_range on the part you need.",
+  },
+  {
+    tools: ["set_formula"],
+    text: "When a result should follow the data, write a formula rather than a computed number. To fill a column, call set_formula once on the whole column range with the formula of its first cell.",
+  },
+  {
     tools: ["read_slide", "set_shape_text"],
     text: "Before changing a slide, call read_slide to get its shape ids, then edit the existing title and body with set_shape_text rather than adding text boxes over them.",
   },

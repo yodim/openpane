@@ -408,5 +408,9 @@ describe("prompt", () => {
     expect(slides).toContain("call read_slide to get its shape ids");
     expect(slides).toContain("in a single add_slides call");
     expect(slides).not.toContain("get_outline");
+    const sheets = buildSystemPrompt("Excel", true, ["list_sheets", "read_range", "set_formula"]);
+    expect(sheets).toContain("call list_sheets first");
+    expect(sheets).toContain("call set_formula once on the whole column range");
+    expect(sheets).not.toContain("read_slide");
   });
 });
