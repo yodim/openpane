@@ -50,7 +50,11 @@ const useStyles = makeStyles({
     whiteSpace: "pre-wrap",
     overflowWrap: "anywhere",
   },
-  caption: { display: "block", color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase100 },
+  caption: {
+    display: "block",
+    color: tokens.colorNeutralForeground3,
+    fontSize: tokens.fontSizeBase100,
+  },
   tool: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   footer: {
     display: "flex",
@@ -59,8 +63,17 @@ const useStyles = makeStyles({
     padding: tokens.spacingHorizontalS,
     borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
   },
-  footerRow: { display: "flex", alignItems: "center", justifyContent: "space-between", gap: tokens.spacingHorizontalS },
-  empty: { color: tokens.colorNeutralForeground3, textAlign: "center", marginTop: tokens.spacingVerticalXXL },
+  footerRow: {
+    display: "flex",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: tokens.spacingHorizontalS,
+  },
+  empty: {
+    color: tokens.colorNeutralForeground3,
+    textAlign: "center",
+    marginTop: tokens.spacingVerticalXXL,
+  },
 });
 
 type ChatItem =
@@ -126,7 +139,9 @@ export function ChatView(props: ChatViewProps) {
       }
       const id = streamingId.current;
       setItems((current) =>
-        current.map((item) => (item.id === id && item.kind === "assistant" ? { ...item, text: item.text + delta } : item))
+        current.map((item) =>
+          item.id === id && item.kind === "assistant" ? { ...item, text: item.text + delta } : item
+        )
       );
     },
     [add]
@@ -175,8 +190,14 @@ export function ChatView(props: ChatViewProps) {
 
     const userMessage: ChatMessage = { role: "user", content: buildUserContent(text, selection) };
     const useTools = !noToolModels.current.has(model) && toolset.tools.length > 0;
-    const system: ChatMessage = { role: "system", content: buildSystemPrompt(toolset.hostName, useTools) };
-    const provider = createOpenAICompatibleProvider({ baseUrl: settings.baseUrl, token: settings.token });
+    const system: ChatMessage = {
+      role: "system",
+      content: buildSystemPrompt(toolset.hostName, useTools),
+    };
+    const provider = createOpenAICompatibleProvider({
+      baseUrl: settings.baseUrl,
+      token: settings.token,
+    });
 
     try {
       const result = await runAgent([system, ...history.current, userMessage], {
@@ -192,18 +213,29 @@ export function ChatView(props: ChatViewProps) {
               appendText(event.delta);
               break;
             case "assistant":
-              if (streamingId.current === null && typeof event.message.content === "string" && event.message.content) {
+              if (
+                streamingId.current === null &&
+                typeof event.message.content === "string" &&
+                event.message.content
+              ) {
                 add({ kind: "assistant", text: event.message.content });
               }
               streamingId.current = null;
               break;
             case "tool_start":
-              add({ kind: "tool", callId: event.call.id, name: event.call.function.name, status: "running" });
+              add({
+                kind: "tool",
+                callId: event.call.id,
+                name: event.call.function.name,
+                status: "running",
+              });
               break;
             case "tool_end":
               setItems((current) =>
                 current.map((item) =>
-                  item.kind === "tool" && item.callId === event.call.id ? { ...item, status: event.outcome } : item
+                  item.kind === "tool" && item.callId === event.call.id
+                    ? { ...item, status: event.outcome }
+                    : item
                 )
               );
               break;
@@ -236,7 +268,10 @@ export function ChatView(props: ChatViewProps) {
     setPending(null);
   }
 
-  const modelOptions = settings.model && !props.models.includes(settings.model) ? [settings.model, ...props.models] : props.models;
+  const modelOptions =
+    settings.model && !props.models.includes(settings.model)
+      ? [settings.model, ...props.models]
+      : props.models;
 
   return (
     <div className={styles.root}>
@@ -269,7 +304,12 @@ export function ChatView(props: ChatViewProps) {
           <Button icon={<AddRegular />} appearance="subtle" onClick={newChat} disabled={busy} />
         </Tooltip>
         <Tooltip content="Settings" relationship="label">
-          <Button icon={<SettingsRegular />} appearance="subtle" onClick={props.onOpenSettings} disabled={busy} />
+          <Button
+            icon={<SettingsRegular />}
+            appearance="subtle"
+            onClick={props.onOpenSettings}
+            disabled={busy}
+          />
         </Tooltip>
       </div>
 
@@ -288,8 +328,12 @@ export function ChatView(props: ChatViewProps) {
               return (
                 <div key={item.id} className={styles.user}>
                   {item.text}
-                  {item.selection === "attached" ? <span className={styles.caption}>Selection attached</span> : null}
-                  {item.selection === "empty" ? <span className={styles.caption}>No selection to attach</span> : null}
+                  {item.selection === "attached" ? (
+                    <span className={styles.caption}>Selection attached</span>
+                  ) : null}
+                  {item.selection === "empty" ? (
+                    <span className={styles.caption}>No selection to attach</span>
+                  ) : null}
                 </div>
               );
             case "assistant":

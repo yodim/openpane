@@ -14,8 +14,12 @@ export interface AppProps {
 }
 
 export default function App({ runtime, store, toolset }: AppProps) {
-  const [settings, setSettings] = React.useState<EffectiveSettings>(() => resolveSettings(runtime, store.load()));
-  const [view, setView] = React.useState<"chat" | "settings">(() => (isConfigured(settings) ? "chat" : "settings"));
+  const [settings, setSettings] = React.useState<EffectiveSettings>(() =>
+    resolveSettings(runtime, store.load())
+  );
+  const [view, setView] = React.useState<"chat" | "settings">(() =>
+    isConfigured(settings) ? "chat" : "settings"
+  );
   const [models, setModels] = React.useState<string[]>([]);
   const [modelsError, setModelsError] = React.useState<string | null>(null);
 
@@ -23,17 +27,23 @@ export default function App({ runtime, store, toolset }: AppProps) {
   React.useEffect(() => {
     if (!isConfigured(settings)) return undefined;
     const abort = new AbortController();
-    const provider = createOpenAICompatibleProvider({ baseUrl: settings.baseUrl, token: settings.token });
+    const provider = createOpenAICompatibleProvider({
+      baseUrl: settings.baseUrl,
+      token: settings.token,
+    });
     provider
       .listModels(abort.signal)
       .then((list) => {
         setModels(list);
         setModelsError(null);
         // Pick the first model when none was chosen yet; a remembered model is kept as is.
-        setSettings((current) => (current.model === "" && list.length > 0 ? { ...current, model: list[0] } : current));
+        setSettings((current) =>
+          current.model === "" && list.length > 0 ? { ...current, model: list[0] } : current
+        );
       })
       .catch((error: unknown) => {
-        if (!abort.signal.aborted) setModelsError(error instanceof Error ? error.message : String(error));
+        if (!abort.signal.aborted)
+          setModelsError(error instanceof Error ? error.message : String(error));
       });
     return () => abort.abort();
   }, [settings.baseUrl, settings.token]);

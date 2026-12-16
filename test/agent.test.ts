@@ -1,18 +1,37 @@
 import { describe, expect, it, vi } from "vitest";
-import { DEFAULT_MAX_STEPS, TOOLS_FALLBACK_NOTICE, AgentEvent, ConfirmationRequest, runAgent } from "../src/agent/loop";
+import {
+  DEFAULT_MAX_STEPS,
+  TOOLS_FALLBACK_NOTICE,
+  AgentEvent,
+  ConfirmationRequest,
+  runAgent,
+} from "../src/agent/loop";
 import { buildSystemPrompt, buildUserContent } from "../src/agent/prompt";
 import { createOpenAICompatibleProvider } from "../src/providers/openai";
 import type { ChatMessage } from "../src/providers/types";
 import { AnyToolSpec, defineTool, requireString } from "../src/tools/common";
-import { BASE_URL, ScriptedReply, createMockGateway, textReply, toolCallReply } from "./mockGateway";
+import {
+  BASE_URL,
+  ScriptedReply,
+  createMockGateway,
+  textReply,
+  toolCallReply,
+} from "./mockGateway";
 
 function makeTools() {
-  const readExecute = vi.fn(async ({ address }: { address: string }) => ({ address, values: [[1, 2]] }));
+  const readExecute = vi.fn(async ({ address }: { address: string }) => ({
+    address,
+    values: [[1, 2]],
+  }));
   const writeExecute = vi.fn(async () => ({ written: true }));
   const read = defineTool<{ address: string }>({
     name: "read_range",
     description: "Read a range",
-    parameters: { type: "object", properties: { address: { type: "string" } }, required: ["address"] },
+    parameters: {
+      type: "object",
+      properties: { address: { type: "string" } },
+      required: ["address"],
+    },
     kind: "read",
     parse: (raw) => ({ address: requireString(raw, "address") }),
     execute: readExecute,
@@ -20,7 +39,10 @@ function makeTools() {
   const write = defineTool<{ address: string; text: string }>({
     name: "write_cell",
     description: "Write a cell",
-    parameters: { type: "object", properties: { address: { type: "string" }, text: { type: "string" } } },
+    parameters: {
+      type: "object",
+      properties: { address: { type: "string" }, text: { type: "string" } },
+    },
     kind: "write",
     parse: (raw) => ({ address: requireString(raw, "address"), text: requireString(raw, "text") }),
     preview: ({ address, text }) => ({ action: "Write cell", target: address, content: text }),
@@ -113,10 +135,20 @@ describe("runAgent", () => {
     ]);
     const { tools, writeExecute } = makeTools();
     const confirm = vi.fn(async (_request: ConfirmationRequest) => false);
-    const result = await runAgent(history, { provider, model: "m", tools, useTools: true, confirm });
+    const result = await runAgent(history, {
+      provider,
+      model: "m",
+      tools,
+      useTools: true,
+      confirm,
+    });
 
     expect(confirm).toHaveBeenCalledTimes(1);
-    expect(confirm.mock.calls[0][0].preview).toEqual({ action: "Write cell", target: "B2", content: "new" });
+    expect(confirm.mock.calls[0][0].preview).toEqual({
+      action: "Write cell",
+      target: "B2",
+      content: "new",
+    });
     expect(writeExecute).not.toHaveBeenCalled();
     const toolMessage = result.messages[1] as Extract<ChatMessage, { role: "tool" }>;
     expect(JSON.parse(toolMessage.content)).toMatchObject({ status: "rejected" });
@@ -129,7 +161,13 @@ describe("runAgent", () => {
       textReply("Done."),
     ]);
     const { tools, writeExecute } = makeTools();
-    await runAgent(history, { provider, model: "m", tools, useTools: true, confirm: async () => true });
+    await runAgent(history, {
+      provider,
+      model: "m",
+      tools,
+      useTools: true,
+      confirm: async () => true,
+    });
     expect(writeExecute).toHaveBeenCalledWith({ address: "B2", text: "new" });
   });
 
@@ -142,8 +180,16 @@ describe("runAgent", () => {
       textReply("Sorry."),
     ]);
     const { tools, readExecute } = makeTools();
-    const result = await runAgent(history, { provider, model: "m", tools, useTools: true, confirm: async () => true });
-    const toolMessages = result.messages.filter((m): m is Extract<ChatMessage, { role: "tool" }> => m.role === "tool");
+    const result = await runAgent(history, {
+      provider,
+      model: "m",
+      tools,
+      useTools: true,
+      confirm: async () => true,
+    });
+    const toolMessages = result.messages.filter(
+      (m): m is Extract<ChatMessage, { role: "tool" }> => m.role === "tool"
+    );
     expect(JSON.parse(toolMessages[0].content).error).toMatch(/Unknown tool/);
     expect(JSON.parse(toolMessages[1].content).error).toMatch(/Invalid arguments/);
     expect(readExecute).not.toHaveBeenCalled();
@@ -151,7 +197,10 @@ describe("runAgent", () => {
 
   it("falls back to plain chat when the model refuses tools", async () => {
     const refusal = JSON.stringify({ error: { message: "This model does not support tools." } });
-    const { gateway, provider } = setup([{ kind: "error", status: 400, body: refusal }, textReply("Plain answer.")]);
+    const { gateway, provider } = setup([
+      { kind: "error", status: 400, body: refusal },
+      textReply("Plain answer."),
+    ]);
     const { tools } = makeTools();
     const events: AgentEvent[] = [];
     const result = await runAgent(history, {
@@ -167,27 +216,47 @@ describe("runAgent", () => {
     const [first, second] = gateway.chatRequests();
     expect(first.body).toHaveProperty("tools");
     expect(second.body).not.toHaveProperty("tools");
-    expect(events).toContainEqual({ type: "notice", level: "warning", text: TOOLS_FALLBACK_NOTICE });
+    expect(events).toContainEqual({
+      type: "notice",
+      level: "warning",
+      text: TOOLS_FALLBACK_NOTICE,
+    });
   });
 
   it("does not send tools when they are disabled for the model", async () => {
     const { gateway, provider } = setup([textReply("Hi.")]);
     const { tools } = makeTools();
-    await runAgent(history, { provider, model: "m", tools, useTools: false, confirm: async () => true });
+    await runAgent(history, {
+      provider,
+      model: "m",
+      tools,
+      useTools: false,
+      confirm: async () => true,
+    });
     expect(gateway.chatRequests()[0].body).not.toHaveProperty("tools");
   });
 
   it("propagates other gateway errors", async () => {
-    const { provider } = setup([{ kind: "error", status: 500, body: '{"error":{"message":"boom"}}' }]);
+    const { provider } = setup([
+      { kind: "error", status: 500, body: '{"error":{"message":"boom"}}' },
+    ]);
     await expect(
-      runAgent(history, { provider, model: "m", tools: [], useTools: true, confirm: async () => true })
+      runAgent(history, {
+        provider,
+        model: "m",
+        tools: [],
+        useTools: true,
+        confirm: async () => true,
+      })
     ).rejects.toThrow(/boom/);
   });
 
   it("returns aborted with the partial text when stopped", async () => {
     const reply = textReply("abcdefgh", 4);
     if (reply.kind !== "stream") throw new Error("unexpected");
-    const { provider } = setup([{ kind: "stream", payloads: reply.payloads.slice(0, 1), hang: true }]);
+    const { provider } = setup([
+      { kind: "stream", payloads: reply.payloads.slice(0, 1), hang: true },
+    ]);
     const controller = new AbortController();
     const result = await runAgent(history, {
       provider,
@@ -210,7 +279,9 @@ describe("prompt", () => {
     const system = buildSystemPrompt("Excel", true);
     expect(system).toContain("Excel");
     expect(system).not.toContain("<selection>");
-    expect(buildUserContent("Summarise", "A1: 5")).toBe("Summarise\n\n<selection>\nA1: 5\n</selection>");
+    expect(buildUserContent("Summarise", "A1: 5")).toBe(
+      "Summarise\n\n<selection>\nA1: 5\n</selection>"
+    );
     expect(buildUserContent("Summarise", "  ")).toBe("Summarise");
     expect(buildUserContent("Summarise", null)).toBe("Summarise");
   });
