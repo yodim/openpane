@@ -1,11 +1,12 @@
 # OpenPane
 
-An AI assistant task pane for Word, Excel and PowerPoint that talks to any OpenAI-compatible
-endpoint (a self-hosted gateway such as LiteLLM, a local server, or a hosted provider).
+Open-source AI assistant for Word, Excel and PowerPoint. It works with any OpenAI-compatible
+endpoint: a self-hosted gateway such as LiteLLM, a local server such as Ollama or LM Studio, or a
+hosted provider. You bring the endpoint and the key; OpenPane ships with neither.
 
 - Streaming chat with a Stop button, a model picker filled from `GET {baseUrl}/models`, and a "Use selection" toggle.
 - The model can read and change the open file through tools. Every change is shown in a confirmation card and runs only after you accept it.
-- No backend: the task pane calls the endpoint directly. Data goes only to the base URL you configure. No telemetry.
+- No backend: the task pane calls your endpoint directly. No telemetry.
 
 | Host | Read tools | Write tools |
 |---|---|---|
@@ -13,17 +14,66 @@ endpoint (a self-hosted gateway such as LiteLLM, a local server, or a hosted pro
 | Word | `get_selection`, `get_document_text` | `replace_selection`, `insert_paragraph` |
 | PowerPoint | `get_selected_slide_text`, `list_slides` | `add_text_box`, `add_slide_with_text` |
 
-If a model rejects tool calls, the assistant switches to plain chat for that model and says so.
+If a model rejects tool calls, OpenPane switches to plain chat for that model and says so.
 
-## Requirements
+There are three ways to run OpenPane. All three use the same code and differ only in where the task
+pane is served from and which manifest points to it.
 
-- Node.js LTS (20 or later) and npm.
-- Microsoft 365 desktop apps (Windows or Mac) or Office on the web.
-- An OpenAI-compatible endpoint reachable over **HTTPS** that allows the add-in's origin in CORS.
-  `http://` base URLs are refused except for `localhost`, because browsers block calls from the
-  HTTPS task pane to plain HTTP (mixed content).
+| | For | Task pane served from |
+|---|---|---|
+| [Use the hosted version](#use-the-hosted-version) | Anyone, nothing to install | GitHub Pages |
+| [Host it yourself](#host-it-yourself) | Organisations, or anyone who prefers to serve the code themselves | Your HTTPS web server |
+| [Run it locally](#run-it-locally) | Developers and contributors | `https://localhost:3000` |
 
-## Quick start (development)
+## What your endpoint needs
+
+- An OpenAI-compatible API: `GET /models` and `POST /chat/completions` with streaming. Tools are used when the model supports them.
+- HTTPS. `http://` base URLs are refused except for `localhost`: the task pane runs on HTTPS, and
+  browsers block calls from it to plain HTTP (mixed content).
+- CORS that allows the origin the task pane is served from: `https://yodim.github.io` for the
+  hosted version, your own origin if you host it yourself. Some servers need a setting for this;
+  Ollama, for example, reads the allowed origins from `OLLAMA_ORIGINS`.
+
+## Use the hosted version
+
+1. Download [manifest.xml](https://yodim.github.io/openpane/manifest.xml). It is also attached to
+   each [release](https://github.com/yodim/openpane/releases/latest).
+2. Add it to Office:
+   - **Office on the web**: open a document, go to **Home > Add-ins > More Add-ins > My Add-ins >
+     Upload My Add-in** and select `manifest.xml`.
+   - **Windows desktop**: put `manifest.xml` in a shared network folder, add that folder under
+     **File > Options > Trust Center > Trust Center Settings > Trusted Add-in Catalogs** (tick
+     "Show in Menu"), restart the app, then pick it under **Home > Add-ins > More Add-ins > Shared Folder**.
+   - **Mac**: copy `manifest.xml` to `~/Library/Containers/com.microsoft.Word/Data/Documents/wef/`
+     (`com.microsoft.Excel` or `com.microsoft.Powerpoint` for the other apps; create `wef` if it
+     does not exist), restart the app, then open it from **Home > Add-ins**.
+   - **A whole organisation**: a Microsoft 365 administrator can deploy the manifest to chosen
+     users from the Microsoft 365 admin center, under **Settings > Integrated apps > Upload custom apps**.
+3. Open **Home > OpenPane**. In Settings, enter the base URL of your endpoint and your key, click
+   **Test connection**, then pick a model.
+
+The task pane is loaded from GitHub Pages, so new releases reach you without reinstalling the manifest.
+
+## Host it yourself
+
+```sh
+npm ci
+npm run build                                          # task pane in dist/
+npm run manifest -- internal https://addin.example.com # writes manifest.internal.xml
+```
+
+Upload the content of `dist/` to any static HTTPS host and distribute the manifest as described in
+[Use the hosted version](#use-the-hosted-version). The target name (`internal` above) is up to you.
+Each target name gets its own stable add-in id, so several deployments can be installed side by side.
+Other options: `--name "Display name"`, `--provider "Publisher"`, `--support-url URL`, `--id GUID`,
+`--version 1.2.3.0`, `--out file`. The template is `manifests/manifest.template.xml`.
+
+To preset an endpoint for your users, place a `config.json` next to `taskpane.html`
+(see [Configuration](#configuration)). The build never includes one.
+
+## Run it locally
+
+Requirements: Node.js LTS (20 or later) with npm, and Microsoft 365 desktop apps or Office on the web.
 
 ```sh
 npm install
@@ -32,9 +82,11 @@ npm start                            # generates manifest.xml, starts https://lo
 ```
 
 `npm start -- desktop --app excel` (or `--app powerpoint`) sideloads into another desktop app.
-Open the task pane from **Home > OpenPane (dev)**, then enter the base URL and token in Settings.
+Open the task pane from **Home > OpenPane (dev)**, then enter the base URL and key in Settings.
+The dev add-in has its own id, so it can be installed next to the hosted version. Settings are
+stored per origin, so the two versions do not share settings or a remembered key.
 
-### Using a gateway that only speaks plain HTTP on your network
+### Gateway on plain HTTP in your network
 
 For development only, the dev server can proxy requests so the HTTPS task pane can reach an HTTP gateway:
 
@@ -44,32 +96,26 @@ npm run config:dev                   # writes public/config.json with baseUrl ht
 npm start
 ```
 
-`/gateway/*` on the dev server is forwarded to `GATEWAY_URL`. Production builds have no proxy.
+`/gateway/*` on the dev server is forwarded to `GATEWAY_URL`. Builds made with `npm run build` have no proxy.
 
 If port 3000 is already taken, set `DEV_SERVER_PORT` in `.env.local` and rerun `npm run config:dev`.
 The manifest, the dev server and the dev `config.json` all follow it.
 `.env.local` and `public/config.json` are gitignored. Never put a token in either file.
 
-## Sideloading
+### Sideloading the dev manifest
 
-The add-in uses an add-in only XML manifest. `npm run manifest:dev` (also run by `npm start` and
-`npm run validate`) writes `manifest.xml` for `https://localhost:3000`. The dev server must be running.
+`npm run manifest:dev` (also run by `npm start` and `npm run validate`) writes `manifest.xml` for
+`https://localhost:3000`. The dev server must be running.
 
-- **Windows**: `npm start` sideloads automatically. To do it by hand, put `manifest.xml` in a shared
-  network folder, add that folder under **File > Options > Trust Center > Trust Center Settings >
-  Trusted Add-in Catalogs** (tick "Show in Menu"), restart the app, then pick it under
-  **Home > Add-ins > More Add-ins > Shared Folder**.
+- **Windows**: `npm start` sideloads automatically. To do it by hand, use the shared folder steps from
+  [Use the hosted version](#use-the-hosted-version) with this `manifest.xml`.
 - **WSL**: run `npm start` inside WSL with the project on a Windows drive (`/mnt/c/...`). It starts the
   dev server in WSL (reachable from Windows through localhost forwarding), adds the development CA to
   your Windows user certificate store (accept the Windows prompt once), registers `manifest.xml` as a
   developer add-in for desktop Office and opens Word (`npm start -- --app excel` or `--app powerpoint`
   for the others). `npm stop` removes the registration.
-- **Mac**: copy `manifest.xml` to
-  `~/Library/Containers/com.microsoft.Word/Data/Documents/wef/` (use `com.microsoft.Excel` or
-  `com.microsoft.Powerpoint` for the other apps; create `wef` if it does not exist), restart the app, then
-  open it from **Home > Add-ins**.
-- **Office on the web**: open a document, go to **Home > Add-ins > More Add-ins > My Add-ins >
-  Upload My Add-in** and select `manifest.xml`. Alternatively
+- **Mac**: copy `manifest.xml` to the `wef` folder as described in [Use the hosted version](#use-the-hosted-version).
+- **Office on the web**: upload `manifest.xml` through **Upload My Add-in**, or run
   `npm start -- web --document <document URL>`.
 
 ## Configuration
@@ -88,27 +134,31 @@ default profile; it never contains a token:
 }
 ```
 
-- No `config.json` (or `"defaultProfile": null`, as in `public/config.example.json`): users configure everything themselves.
+- No `config.json` (or `"defaultProfile": null`, as in `public/config.example.json`): users configure
+  everything themselves. This is how the hosted version runs.
 - `locked: true`: the base URL is set by the administrator and is read-only in Settings.
 - `npm run build` never includes a `config.json`, so a release build has no default endpoint.
   To deploy with a default profile, place `config.json` next to `taskpane.html` on your web server.
 - In development, `npm run config:dev` writes `public/config.json`, which only the dev server serves.
 
-In **Settings** the user enters the base URL (unless locked), the token and the model.
+In **Settings** the user enters the base URL (unless locked), the key and the model.
 "Test connection" calls `GET {baseUrl}/models` and shows the number of models or a readable
-error (authentication, network/CORS, mixed content). The token stays in memory unless
-"Remember the token on this device" is ticked, in which case it is kept in the browser storage of the add-in.
+error (authentication, network or CORS, mixed content).
 
-## Manifests for other targets
+## Privacy and security
 
-The template is `manifests/manifest.template.xml`. Generate a manifest for any target and base URL:
+- OpenPane has no backend and no telemetry. Requests go only to the base URL you configure. The only
+  other script it loads is Microsoft's `office.js`, which every add-in needs.
+- Your endpoint receives your messages, the selection when "Use selection" is on, and the document
+  content the model reads through tools.
+- The key stays in memory unless you tick "Remember the token on this device". It is then kept in the
+  browser storage of the origin the task pane is served from.
+- Document content is treated as untrusted data: it is sent in user messages or tool results, never in
+  the system prompt. Changes to the file always need your confirmation.
+- Model output is rendered as Markdown with raw HTML disabled.
+- The hosted version is a static site on GitHub Pages; GitHub's privacy statement covers its access logs.
 
-```sh
-npm run manifest -- <target> <https base URL> [--name "Display name"] [--provider "Publisher"] [--support-url URL] [--id GUID] [--out file]
-# e.g. npm run manifest -- internal https://addin.example.com
-```
-
-Each target gets a stable id derived from its name, so several targets can be installed side by side.
+To report a vulnerability, see [SECURITY.md](SECURITY.md).
 
 ## Scripts
 
@@ -136,8 +186,10 @@ manifests/    manifest template and generator
 test/         unit tests, mock gateway and Office fakes
 ```
 
-## Security notes
+## Contributing
 
-- Requests go only to the configured base URL. The only other script loaded is Microsoft's `office.js`, which every add-in needs.
-- Document content is treated as untrusted data: it is sent in user messages or tool results, never in the system prompt.
-- Model output is rendered as Markdown with raw HTML disabled.
+See [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Licence
+
+MIT, see [LICENSE](LICENSE).
