@@ -17,6 +17,7 @@ const path = require("path");
 const TEMPLATE = path.join(__dirname, "manifest.template.xml");
 const ROOT = path.join(__dirname, "..");
 const { devBaseUrl } = require("../scripts/env");
+const pkg = require("../package.json");
 
 function usage(message) {
   if (message) console.error(`Error: ${message}`);
@@ -44,7 +45,7 @@ function parseArgs(argv) {
 
 /** Deterministic RFC 4122 style GUID (version 5 layout) from a name. */
 function stableGuid(name) {
-  const hash = crypto.createHash("sha1").update(`office-plugin-manifest:${name}`).digest();
+  const hash = crypto.createHash("sha1").update(`openpane-manifest:${name}`).digest();
   hash[6] = (hash[6] & 0x0f) | 0x50;
   hash[8] = (hash[8] & 0x3f) | 0x80;
   const hex = hash.subarray(0, 16).toString("hex");
@@ -76,14 +77,14 @@ function main() {
   const id = options.id || stableGuid(target);
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) usage("--id must be a GUID");
 
-  const defaultName = target === "dev" ? "Office Assistant (dev)" : "Office Assistant";
+  const defaultName = target === "dev" ? "OpenPane (dev)" : "OpenPane";
   const values = {
     ID: id,
     VERSION: version,
     BASE_URL: base,
     DISPLAY_NAME: options.name || defaultName,
-    PROVIDER_NAME: options.provider || "Office Assistant contributors",
-    SUPPORT_URL: options["support-url"] || `${base}/taskpane.html`,
+    PROVIDER_NAME: options.provider || "OpenPane contributors",
+    SUPPORT_URL: options["support-url"] || pkg.homepage || `${base}/taskpane.html`,
   };
 
   let output = fs.readFileSync(TEMPLATE, "utf8");

@@ -14,7 +14,7 @@ export interface StoredSettings {
   remember: boolean;
 }
 
-const PREFIX = "office-plugin:";
+const PREFIX = "openpane:";
 const KEYS = {
   baseUrl: `${PREFIX}baseUrl`,
   model: `${PREFIX}model`,

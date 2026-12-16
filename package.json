@@ -1,7 +1,15 @@
 {
-  "name": "office-plugin",
+  "name": "openpane",
   "version": "0.0.1",
   "license": "MIT",
+  "homepage": "https://github.com/yodim/openpane",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yodim/openpane.git"
+  },
+  "bugs": {
+    "url": "https://github.com/yodim/openpane/issues"
+  },
   "config": {
     "app_to_debug": "word",
     "app_type_to_debug": "desktop",
@@ -81,7 +89,7 @@
     "last 2 versions",
     "ie 11"
   ],
-  "description": "AI assistant task pane for Word, Excel and PowerPoint that talks to any OpenAI-compatible endpoint",
+  "description": "Open-source AI assistant for Word, Excel and PowerPoint that works with any OpenAI-compatible endpoint",
   "private": true,
   "engines": {
     "node": ">=20"

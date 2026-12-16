@@ -6,7 +6,7 @@
   <ProviderName>{{PROVIDER_NAME}}</ProviderName>
   <DefaultLocale>en-US</DefaultLocale>
   <DisplayName DefaultValue="{{DISPLAY_NAME}}"/>
-  <Description DefaultValue="AI assistant for Word, Excel and PowerPoint that uses an OpenAI-compatible endpoint."/>
+  <Description DefaultValue="Open-source AI assistant for Word, Excel and PowerPoint that works with any OpenAI-compatible endpoint."/>
   <IconUrl DefaultValue="{{BASE_URL}}/assets/icon-32.png"/>
   <HighResolutionIconUrl DefaultValue="{{BASE_URL}}/assets/icon-64.png"/>
   <SupportUrl DefaultValue="{{SUPPORT_URL}}"/>
@@ -153,8 +153,8 @@
         <bt:String id="TaskpaneButton.Label" DefaultValue="{{DISPLAY_NAME}}"/>
       </bt:ShortStrings>
       <bt:LongStrings>
-        <bt:String id="GetStarted.Description" DefaultValue="Open the assistant from the Home tab."/>
-        <bt:String id="TaskpaneButton.Tooltip" DefaultValue="Open the AI assistant task pane"/>
+        <bt:String id="GetStarted.Description" DefaultValue="Open {{DISPLAY_NAME}} from the Home tab."/>
+        <bt:String id="TaskpaneButton.Tooltip" DefaultValue="Open the {{DISPLAY_NAME}} AI assistant"/>
       </bt:LongStrings>
     </Resources>
   </VersionOverrides>

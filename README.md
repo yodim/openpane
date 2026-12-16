@@ -1,4 +1,4 @@
-# Office Assistant
+# OpenPane
 
 An AI assistant task pane for Word, Excel and PowerPoint that talks to any OpenAI-compatible
 endpoint (a self-hosted gateway such as LiteLLM, a local server, or a hosted provider).
@@ -32,7 +32,7 @@ npm start                            # generates manifest.xml, starts https://lo
 ```
 
 `npm start -- desktop --app excel` (or `--app powerpoint`) sideloads into another desktop app.
-Open the task pane from **Home > Office Assistant (dev)**, then enter the base URL and token in Settings.
+Open the task pane from **Home > OpenPane (dev)**, then enter the base URL and token in Settings.
 
 ### Using a gateway that only speaks plain HTTP on your network
 

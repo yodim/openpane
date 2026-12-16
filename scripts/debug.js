@@ -142,7 +142,7 @@ async function startWsl(argv, port, reuseServer) {
   });
   if (reg.status !== 0) fail("could not register the add-in in the Windows registry.");
   spawnSync("powershell.exe", ["-NoProfile", "-Command", `Start-Process ${exe}`], { stdio: "ignore" });
-  console.log(`Sideloaded into desktop ${app}. Open it from Home > Office Assistant (dev). ${
+  console.log(`Sideloaded into desktop ${app}. Open it from Home > OpenPane (dev). ${
     reuseServer ? "" : " Ctrl+C stops the dev server."
   }`);
 }
