@@ -40,6 +40,9 @@ const useStyles = makeStyles({
     display: "flex",
     flexDirection: "column",
     gap: tokens.spacingVerticalM,
+    // Items keep their natural height and the list scrolls; without this, a card with
+    // overflow: hidden (the confirmation card) shrinks to a sliver once the list is full.
+    "& > *": { flexShrink: 0 },
   },
   user: {
     alignSelf: "flex-end",
