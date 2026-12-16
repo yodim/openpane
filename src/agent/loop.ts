@@ -14,6 +14,14 @@ export interface ConfirmationRequest {
 
 export type ToolOutcome = "ok" | "error" | "rejected";
 
+/**
+ * How write actions are approved during a run (one user request):
+ * - "manual": the first changes of the run are shown together for one decision; once accepted,
+ *   later changes in the same run apply without asking. A rejection refuses that batch only.
+ * - "auto": changes apply without asking.
+ */
+export type ApprovalMode = "manual" | "auto";
+
 export type AgentEvent =
   | { type: "text"; delta: string }
   | { type: "assistant"; message: ChatMessage }
@@ -29,8 +37,10 @@ export interface AgentOptions {
   useTools: boolean;
   maxSteps?: number;
   signal?: AbortSignal;
-  /** Asks the user to accept a write action. Resolves false on rejection. */
-  confirm: (request: ConfirmationRequest) => Promise<boolean>;
+  /** Defaults to "manual". */
+  approval?: ApprovalMode;
+  /** Asks the user to accept a batch of write actions. Resolves false on rejection. */
+  confirm: (requests: ConfirmationRequest[]) => Promise<boolean>;
   onEvent?: (event: AgentEvent) => void;
 }
 
@@ -58,7 +68,7 @@ const REJECTED_RESULT = {
 
 /**
  * Runs the model with the tools of the current host until it answers without a tool call or
- * reaches the step limit. Read tools run directly; write tools need user confirmation.
+ * reaches the step limit. Read tools run directly; write tools follow the approval mode.
  */
 export async function runAgent(
   history: ChatMessage[],
@@ -70,6 +80,8 @@ export async function runAgent(
   const produced: ChatMessage[] = [];
   let toolsEnabled = options.useTools && options.tools.length > 0;
   let toolsUnsupported = false;
+  // In manual mode this turns true when the user accepts the first batch of changes of the run.
+  let writesApproved = options.approval === "auto";
 
   const push = (message: ChatMessage) => {
     conversation.push(message);
@@ -126,21 +138,37 @@ export async function runAgent(
 
     if (result.toolCalls.length === 0) return finish();
 
-    for (const [i, call] of result.toolCalls.entries()) {
+    const prepared = result.toolCalls.map((call) => prepareCall(call, options.tools));
+    if (!writesApproved) {
+      // One decision for every change in this reply that is not approved yet.
+      const requests = await previewWrites(prepared);
+      if (requests.length > 0) {
+        let accepted = false;
+        try {
+          accepted = await options.confirm(requests);
+        } catch {
+          accepted = false;
+        }
+        if (accepted) writesApproved = true;
+      }
+    }
+
+    for (const [i, item] of prepared.entries()) {
       if (options.signal?.aborted) {
         // Keep the history valid: every tool call needs a tool result.
-        for (const pending of result.toolCalls.slice(i)) {
+        for (const pending of prepared.slice(i)) {
           push({
             role: "tool",
-            tool_call_id: pending.id,
+            tool_call_id: pending.call.id,
             content: JSON.stringify({ status: "cancelled" }),
           });
         }
         return finish({ aborted: true });
       }
-      const { outcome, value } = await runToolCall(call, options, emit);
-      push({ role: "tool", tool_call_id: call.id, content: JSON.stringify(value) });
-      emit({ type: "tool_end", call, outcome, result: value });
+      emit({ type: "tool_start", call: item.call, tool: item.tool });
+      const { outcome, value } = await executeCall(item, writesApproved);
+      push({ role: "tool", tool_call_id: item.call.id, content: JSON.stringify(value) });
+      emit({ type: "tool_end", call: item.call, outcome, result: value });
     }
   }
 
@@ -148,37 +176,51 @@ export async function runAgent(
   return finish({ stoppedByStepLimit: true });
 }
 
-async function runToolCall(
-  call: ToolCall,
-  options: AgentOptions,
-  emit: (event: AgentEvent) => void
-): Promise<{ outcome: ToolOutcome; value: unknown }> {
-  const tool = options.tools.find((candidate) => candidate.name === call.function.name);
-  emit({ type: "tool_start", call, tool });
-  if (!tool) {
-    return { outcome: "error", value: { error: `Unknown tool "${call.function.name}".` } };
-  }
-  let args: unknown;
+interface PreparedCall {
+  call: ToolCall;
+  tool?: AnyToolSpec;
+  args?: unknown;
+  /** Set when the call cannot run: unknown tool, invalid arguments or a failed preview. */
+  error?: string;
+}
+
+function prepareCall(call: ToolCall, tools: AnyToolSpec[]): PreparedCall {
+  const tool = tools.find((candidate) => candidate.name === call.function.name);
+  if (!tool) return { call, error: `Unknown tool "${call.function.name}".` };
   try {
-    args = tool.parse(parseToolArguments(call.function.arguments));
+    return { call, tool, args: tool.parse(parseToolArguments(call.function.arguments)) };
   } catch (error) {
-    return { outcome: "error", value: { error: `Invalid arguments: ${errorText(error)}` } };
+    return { call, tool, error: `Invalid arguments: ${errorText(error)}` };
   }
-  if (tool.kind === "write") {
-    let accepted = false;
+}
+
+/** Builds the confirmation requests for the valid write calls; marks calls whose preview fails. */
+async function previewWrites(prepared: PreparedCall[]): Promise<ConfirmationRequest[]> {
+  const requests: ConfirmationRequest[] = [];
+  for (const item of prepared) {
+    if (item.error !== undefined || !item.tool || item.tool.kind !== "write") continue;
     try {
-      const preview = await tool.preview!(args);
-      accepted = await options.confirm({ call, tool, preview });
+      const preview = await item.tool.preview!(item.args);
+      requests.push({ call: item.call, tool: item.tool, preview });
     } catch (error) {
-      return {
-        outcome: "error",
-        value: { error: `Could not prepare the change: ${errorText(error)}` },
-      };
+      item.error = `Could not prepare the change: ${errorText(error)}`;
     }
-    if (!accepted) return { outcome: "rejected", value: REJECTED_RESULT };
+  }
+  return requests;
+}
+
+async function executeCall(
+  item: PreparedCall,
+  writesApproved: boolean
+): Promise<{ outcome: ToolOutcome; value: unknown }> {
+  if (item.error !== undefined || !item.tool) {
+    return { outcome: "error", value: { error: item.error } };
+  }
+  if (item.tool.kind === "write" && !writesApproved) {
+    return { outcome: "rejected", value: REJECTED_RESULT };
   }
   try {
-    const value = await tool.execute(args);
+    const value = await item.tool.execute(item.args);
     return { outcome: "ok", value: value ?? { status: "ok" } };
   } catch (error) {
     return { outcome: "error", value: { error: errorText(error) } };

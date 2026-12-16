@@ -1,4 +1,5 @@
 /* global globalThis */
+import type { ApprovalMode } from "../agent/loop";
 
 /** Minimal key-value interface implemented by window.localStorage. */
 export interface KeyValueStorage {
@@ -20,6 +21,7 @@ const KEYS = {
   model: `${PREFIX}model`,
   token: `${PREFIX}token`,
   remember: `${PREFIX}remember`,
+  approval: `${PREFIX}approval`,
 };
 
 /** Returns window.localStorage when it is usable, otherwise null (private mode, blocked storage). */
@@ -66,6 +68,15 @@ export class SettingsStore {
 
   saveModel(model: string): void {
     this.set(KEYS.model, model);
+  }
+
+  /** How changes are approved; "manual" unless the user chose "auto". */
+  loadApproval(): ApprovalMode {
+    return this.get(KEYS.approval) === "auto" ? "auto" : "manual";
+  }
+
+  saveApproval(mode: ApprovalMode): void {
+    this.set(KEYS.approval, mode === "auto" ? "auto" : undefined);
   }
 
   private get(key: string): string | null {

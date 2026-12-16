@@ -23,7 +23,9 @@ function makeTools() {
     address,
     values: [[1, 2]],
   }));
-  const writeExecute = vi.fn(async () => ({ written: true }));
+  const writeExecute = vi.fn(async (_args: { address: string; text: string }) => ({
+    written: true,
+  }));
   const read = defineTool<{ address: string }>({
     name: "read_range",
     description: "Read a range",
@@ -69,7 +71,7 @@ describe("runAgent", () => {
       textReply("The values are 1 and 2."),
     ]);
     const { tools, readExecute } = makeTools();
-    const confirm = vi.fn(async (_request: ConfirmationRequest) => true);
+    const confirm = vi.fn(async (_requests: ConfirmationRequest[]) => true);
     const events: AgentEvent[] = [];
     const result = await runAgent(history, {
       provider,
@@ -134,7 +136,7 @@ describe("runAgent", () => {
       textReply("OK, nothing changed."),
     ]);
     const { tools, writeExecute } = makeTools();
-    const confirm = vi.fn(async (_request: ConfirmationRequest) => false);
+    const confirm = vi.fn(async (_requests: ConfirmationRequest[]) => false);
     const result = await runAgent(history, {
       provider,
       model: "m",
@@ -144,11 +146,9 @@ describe("runAgent", () => {
     });
 
     expect(confirm).toHaveBeenCalledTimes(1);
-    expect(confirm.mock.calls[0][0].preview).toEqual({
-      action: "Write cell",
-      target: "B2",
-      content: "new",
-    });
+    expect(confirm.mock.calls[0][0].map((request) => request.preview)).toEqual([
+      { action: "Write cell", target: "B2", content: "new" },
+    ]);
     expect(writeExecute).not.toHaveBeenCalled();
     const toolMessage = result.messages[1] as Extract<ChatMessage, { role: "tool" }>;
     expect(JSON.parse(toolMessage.content)).toMatchObject({ status: "rejected" });
@@ -169,6 +169,102 @@ describe("runAgent", () => {
       confirm: async () => true,
     });
     expect(writeExecute).toHaveBeenCalledWith({ address: "B2", text: "new" });
+  });
+
+  it("manual mode: asks once for all the changes in one reply", async () => {
+    const { provider } = setup([
+      toolCallReply([
+        { id: "w1", name: "write_cell", args: { address: "A1", text: "one" } },
+        { id: "r1", name: "read_range", args: { address: "A1" } },
+        { id: "w2", name: "write_cell", args: { address: "A2", text: "two" } },
+      ]),
+      textReply("Done."),
+    ]);
+    const { tools, writeExecute, readExecute } = makeTools();
+    const confirm = vi.fn(async (_requests: ConfirmationRequest[]) => true);
+    await runAgent(history, {
+      provider,
+      model: "m",
+      tools,
+      useTools: true,
+      approval: "manual",
+      confirm,
+    });
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(confirm.mock.calls[0][0].map((request) => request.call.id)).toEqual(["w1", "w2"]);
+    expect(writeExecute.mock.calls.map((call) => call[0])).toEqual([
+      { address: "A1", text: "one" },
+      { address: "A2", text: "two" },
+    ]);
+    expect(readExecute).toHaveBeenCalledTimes(1);
+  });
+
+  it("manual mode: one approval covers the later changes of the same request", async () => {
+    const { provider } = setup([
+      toolCallReply([{ id: "w1", name: "write_cell", args: { address: "A1", text: "one" } }]),
+      toolCallReply([{ id: "w2", name: "write_cell", args: { address: "A2", text: "two" } }]),
+      toolCallReply([{ id: "w3", name: "write_cell", args: { address: "A3", text: "three" } }]),
+      textReply("Done."),
+    ]);
+    const { tools, writeExecute } = makeTools();
+    const confirm = vi.fn(async (_requests: ConfirmationRequest[]) => true);
+    await runAgent(history, { provider, model: "m", tools, useTools: true, confirm });
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(writeExecute).toHaveBeenCalledTimes(3);
+  });
+
+  it("manual mode: a rejection refuses that batch and the next change asks again", async () => {
+    const { provider } = setup([
+      toolCallReply([
+        { id: "w1", name: "write_cell", args: { address: "A1", text: "one" } },
+        { id: "w2", name: "write_cell", args: { address: "A2", text: "two" } },
+      ]),
+      toolCallReply([{ id: "w3", name: "write_cell", args: { address: "A3", text: "other" } }]),
+      textReply("Done."),
+    ]);
+    const { tools, writeExecute } = makeTools();
+    const confirm = vi.fn(
+      async (_requests: ConfirmationRequest[]) => confirm.mock.calls.length > 1
+    );
+    const result = await runAgent(history, {
+      provider,
+      model: "m",
+      tools,
+      useTools: true,
+      confirm,
+    });
+
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(writeExecute.mock.calls.map((call) => call[0])).toEqual([
+      { address: "A3", text: "other" },
+    ]);
+    const outcomes = result.messages
+      .filter((m): m is Extract<ChatMessage, { role: "tool" }> => m.role === "tool")
+      .map((m) => JSON.parse(m.content).status ?? "ok");
+    expect(outcomes).toEqual(["rejected", "rejected", "ok"]);
+  });
+
+  it("auto mode: applies changes without asking", async () => {
+    const { provider } = setup([
+      toolCallReply([{ id: "w1", name: "write_cell", args: { address: "A1", text: "one" } }]),
+      toolCallReply([{ id: "w2", name: "write_cell", args: { address: "A2", text: "two" } }]),
+      textReply("Done."),
+    ]);
+    const { tools, writeExecute } = makeTools();
+    const confirm = vi.fn(async (_requests: ConfirmationRequest[]) => false);
+    await runAgent(history, {
+      provider,
+      model: "m",
+      tools,
+      useTools: true,
+      approval: "auto",
+      confirm,
+    });
+
+    expect(confirm).not.toHaveBeenCalled();
+    expect(writeExecute).toHaveBeenCalledTimes(2);
   });
 
   it("returns errors for unknown tools and bad arguments instead of crashing", async () => {

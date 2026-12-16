@@ -4,6 +4,7 @@ import type { ToolPreview } from "../../tools/common";
 
 const useStyles = makeStyles({
   card: { borderLeft: `3px solid ${tokens.colorPaletteMarigoldBorder2}` },
+  change: { display: "flex", flexDirection: "column", gap: tokens.spacingVerticalXS },
   label: { color: tokens.colorNeutralForeground3, fontSize: tokens.fontSizeBase200 },
   content: {
     margin: 0,
@@ -21,29 +22,46 @@ const useStyles = makeStyles({
 });
 
 export interface ConfirmationCardProps {
-  preview: ToolPreview;
+  previews: ToolPreview[];
   onAccept: () => void;
   onReject: () => void;
 }
 
-/** Shows what a write action will change and where, and waits for the user's decision. */
-export function ConfirmationCard({ preview, onAccept, onReject }: ConfirmationCardProps) {
+/**
+ * Shows the changes the model proposes, what and where, and waits for one decision. Accepting also
+ * approves the changes that follow in the same request (manual approval mode).
+ */
+export function ConfirmationCard({ previews, onAccept, onReject }: ConfirmationCardProps) {
   const styles = useStyles();
+  const single = previews.length === 1;
+  const title = single ? `${previews[0].action}?` : `Apply ${previews.length} changes?`;
   return (
-    <Card className={styles.card} role="alertdialog" aria-label={`Confirm: ${preview.action}`}>
-      <CardHeader header={<Text weight="semibold">{preview.action}?</Text>} />
-      <div>
-        <div className={styles.label}>Where</div>
-        <Text>{preview.target}</Text>
-      </div>
-      <div>
-        <div className={styles.label}>New content</div>
-        <pre className={styles.content}>{preview.content}</pre>
-      </div>
-      {preview.note ? <Text size={200}>{preview.note}</Text> : null}
+    <Card className={styles.card} role="alertdialog" aria-label={`Confirm: ${title}`}>
+      <CardHeader header={<Text weight="semibold">{title}</Text>} />
+      {previews.map((preview, index) => (
+        <div key={index} className={styles.change}>
+          {single ? null : (
+            <Text weight="semibold" size={200}>
+              {index + 1}. {preview.action}
+            </Text>
+          )}
+          <div>
+            <div className={styles.label}>Where</div>
+            <Text>{preview.target}</Text>
+          </div>
+          <div>
+            <div className={styles.label}>New content</div>
+            <pre className={styles.content}>{preview.content}</pre>
+          </div>
+          {preview.note ? <Text size={200}>{preview.note}</Text> : null}
+        </div>
+      ))}
+      <Text size={200}>
+        If you apply, further changes for this request are made without asking again.
+      </Text>
       <div className={styles.actions}>
         <Button appearance="primary" onClick={onAccept}>
-          Apply
+          {single ? "Apply" : "Apply all"}
         </Button>
         <Button onClick={onReject}>Reject</Button>
       </div>

@@ -1,4 +1,5 @@
 import * as React from "react";
+import type { ApprovalMode } from "../../agent/loop";
 import type { RuntimeConfig } from "../../config/runtimeConfig";
 import { EffectiveSettings, isConfigured, resolveSettings } from "../../config/settings";
 import type { SettingsStore } from "../../config/storage";
@@ -22,6 +23,7 @@ export default function App({ runtime, store, toolset }: AppProps) {
   );
   const [models, setModels] = React.useState<string[]>([]);
   const [modelsError, setModelsError] = React.useState<string | null>(null);
+  const [approval, setApproval] = React.useState<ApprovalMode>(() => store.loadApproval());
 
   // Fill the model picker from GET {baseUrl}/models whenever the connection changes.
   React.useEffect(() => {
@@ -51,6 +53,11 @@ export default function App({ runtime, store, toolset }: AppProps) {
   function changeModel(model: string) {
     setSettings((current) => ({ ...current, model }));
     store.saveModel(model);
+  }
+
+  function changeApproval(mode: ApprovalMode) {
+    setApproval(mode);
+    store.saveApproval(mode);
   }
 
   function save(next: EffectiveSettings) {
@@ -84,6 +91,8 @@ export default function App({ runtime, store, toolset }: AppProps) {
       models={models}
       modelsError={modelsError}
       toolset={toolset}
+      approval={approval}
+      onApprovalChange={changeApproval}
       onModelChange={changeModel}
       onOpenSettings={() => setView("settings")}
     />

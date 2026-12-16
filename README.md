@@ -5,7 +5,9 @@ endpoint: a self-hosted gateway such as LiteLLM, a local server such as Ollama o
 hosted provider. You bring the endpoint and the key; OpenPane ships with neither.
 
 - Streaming chat with a Stop button, a model picker filled from `GET {baseUrl}/models`, and a "Use selection" toggle.
-- The model can read and change the open file through tools. Every change is shown in a confirmation card and runs only after you accept it.
+- The model can read and change the open file through tools. Two approval modes, chosen under the message box:
+  - **Manual** (default): the first changes of a request are shown together in a card, and nothing is written until you accept. After that, the rest of that request goes ahead without asking again.
+  - **Auto-accept**: changes are applied without asking. Use Undo in Office to revert them.
 - No backend: the task pane calls your endpoint directly. No telemetry.
 
 | Host | Read tools | Write tools |
@@ -164,7 +166,8 @@ error (authentication, network or CORS, mixed content). The service list lives i
 - The key stays in memory unless you tick "Remember the API key on this device". It is then kept in the
   browser storage of the origin the task pane is served from.
 - Document content is treated as untrusted data: it is sent in user messages or tool results, never in
-  the system prompt. Changes to the file always need your confirmation.
+  the system prompt. In manual mode, nothing in the file changes until you accept. Auto-accept removes
+  that check, so text in the document could lead the model to make changes you did not ask for.
 - Model output is rendered as Markdown with raw HTML disabled.
 - The hosted version is a static site on GitHub Pages; GitHub's privacy statement covers its access logs.
 

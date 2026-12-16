@@ -30,8 +30,9 @@ Keep commits small and focused, with messages in English that follow
 - Office.js calls live only in `src/tools/` and `src/host/`, so the rest of the code can be tested
   without Office.
 - Each tool is declared once: name, description, JSON schema for its arguments,
-  `kind: "read" | "write"` and an `execute` function. A write tool must show what will change and
-  run only after the user confirms.
+  `kind: "read" | "write"` and an `execute` function. A write tool also has a `preview` that shows
+  what will change. In manual approval mode, writes run only after the user accepts the preview;
+  the agent loop handles this, so tools never ask on their own.
 - Document content is untrusted input. It goes into user messages or tool results, never into the
   system prompt.
 - No third-party scripts, CDNs or telemetry. Requests go only to the configured base URL.

@@ -15,5 +15,5 @@ Fixes go into the latest release, which is also the version served on GitHub Pag
 Examples of issues we want to hear about:
 
 - the key being sent anywhere other than the configured base URL;
-- document content or model output that makes OpenPane change a file without the user's confirmation;
+- document content or model output that makes OpenPane change a file without the user's confirmation in manual approval mode;
 - HTML or script injection through model output or document content.

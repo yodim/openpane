@@ -150,4 +150,14 @@ describe("SettingsStore", () => {
     memoryOnly.save({ token: "t", remember: true });
     expect(memoryOnly.load().token).toBe("t");
   });
+
+  it("defaults to manual approval and remembers auto-accept", () => {
+    const storage = new MemoryStorage();
+    expect(new SettingsStore(storage).loadApproval()).toBe("manual");
+    new SettingsStore(storage).saveApproval("auto");
+    expect(new SettingsStore(storage).loadApproval()).toBe("auto");
+    new SettingsStore(storage).saveApproval("manual");
+    expect(new SettingsStore(storage).loadApproval()).toBe("manual");
+    expect(new SettingsStore(null).loadApproval()).toBe("manual");
+  });
 });

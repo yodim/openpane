@@ -14,7 +14,7 @@ import {
   tokens,
 } from "@fluentui/react-components";
 import { AddRegular, SendRegular, SettingsRegular, StopRegular } from "@fluentui/react-icons";
-import { ConfirmationRequest, ToolOutcome, runAgent } from "../../agent/loop";
+import { ApprovalMode, ConfirmationRequest, ToolOutcome, runAgent } from "../../agent/loop";
 import { buildSystemPrompt, buildUserContent } from "../../agent/prompt";
 import type { EffectiveSettings } from "../../config/settings";
 import { createOpenAICompatibleProvider } from "../../providers/openai";
@@ -89,7 +89,7 @@ type ChatItem =
 type NewChatItem = ChatItem extends infer T ? (T extends ChatItem ? Omit<T, "id"> : never) : never;
 
 interface PendingConfirmation {
-  request: ConfirmationRequest;
+  requests: ConfirmationRequest[];
   resolve: (accepted: boolean) => void;
 }
 
@@ -105,6 +105,8 @@ export interface ChatViewProps {
   models: string[];
   modelsError: string | null;
   toolset: HostToolset;
+  approval: ApprovalMode;
+  onApprovalChange: (mode: ApprovalMode) => void;
   onModelChange: (model: string) => void;
   onOpenSettings: () => void;
 }
@@ -151,7 +153,7 @@ export function ChatView(props: ChatViewProps) {
   );
 
   const confirm = React.useCallback(
-    (request: ConfirmationRequest) =>
+    (requests: ConfirmationRequest[]) =>
       new Promise<boolean>((resolve) => {
         const signal = controller.current?.signal;
         if (signal?.aborted) {
@@ -163,7 +165,7 @@ export function ChatView(props: ChatViewProps) {
           resolve(accepted);
         };
         signal?.addEventListener("abort", () => settle(false), { once: true });
-        setPending({ request, resolve: settle });
+        setPending({ requests, resolve: settle });
       }),
     []
   );
@@ -209,6 +211,7 @@ export function ChatView(props: ChatViewProps) {
         tools: toolset.tools,
         useTools,
         signal: abort.signal,
+        approval: props.approval,
         confirm,
         onEvent: (event) => {
           switch (event.type) {
@@ -363,7 +366,7 @@ export function ChatView(props: ChatViewProps) {
         })}
         {pending ? (
           <ConfirmationCard
-            preview={pending.request.preview}
+            previews={pending.requests.map((request) => request.preview)}
             onAccept={() => pending.resolve(true)}
             onReject={() => pending.resolve(false)}
           />
@@ -408,6 +411,25 @@ export function ChatView(props: ChatViewProps) {
             </Button>
           )}
         </div>
+        {toolset.tools.length > 0 ? (
+          <Tooltip
+            content="Manual: you approve the changes once per request. Auto-accept: changes are applied without asking; undo them in the document if needed."
+            relationship="description"
+          >
+            <Select
+              aria-label="How changes are approved"
+              size="small"
+              value={props.approval}
+              disabled={busy}
+              onChange={(_, data) =>
+                props.onApprovalChange(data.value === "auto" ? "auto" : "manual")
+              }
+            >
+              <option value="manual">Manual: approve changes once per request</option>
+              <option value="auto">Auto-accept: apply changes without asking</option>
+            </Select>
+          </Tooltip>
+        ) : null}
       </div>
     </div>
   );
