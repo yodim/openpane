@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" role="img" aria-label="OpenPane">
+  <title>OpenPane</title>
+  <circle cx="40" cy="64" r="32" fill="#85828E"/>
+  <path fill="#C58700" d="M68 8h40a12 12 0 0 1 12 12v88a12 12 0 0 1-12 12H68a4 4 0 0 1-4-4v-10.431a48 48 0 0 0 0-83.138V12a4 4 0 0 1 4-4z"/>
+</svg>

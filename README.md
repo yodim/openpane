@@ -1,4 +1,9 @@
-# OpenPane
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="design/logo/openpane-logo-horizontal-dark.svg">
+    <img src="design/logo/openpane-logo-horizontal.svg" alt="OpenPane" width="320">
+  </picture>
+</h1>
 
 Open-source AI assistant for Word, Excel and PowerPoint. It works with any OpenAI-compatible
 endpoint: a self-hosted gateway such as LiteLLM, a local server such as Ollama or LM Studio, or a
@@ -227,6 +232,8 @@ src/
   tools/      Excel, Word and PowerPoint tools
   host/       host detection and tool selection
 manifests/    manifest template and generator
+assets/       add-in icons (16 to 128 px) used by the manifest
+design/logo/  logo sources: mark, small mark and horizontal logo (SVG), icon exports
 installers/   Windows install and uninstall script templates and generator
 test/         unit tests, mock gateway and Office fakes
 ```
