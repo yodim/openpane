@@ -11,7 +11,16 @@ describe("Excel tools", () => {
     expectToolset(
       tools,
       ["get_selection", "read_range", "list_sheets"],
-      ["write_range", "set_formula"]
+      [
+        "write_range",
+        "set_formula",
+        "insert_cells",
+        "delete_cells",
+        "clear_range",
+        "add_sheet",
+        "rename_sheet",
+        "delete_sheet",
+      ]
     );
     for (const tool of tools) expect(tool.requires).toEqual({ set: "ExcelApi", version: "1.2" });
   });
@@ -213,6 +222,145 @@ describe("Excel tools", () => {
         { name: "Data", visibility: "Visible", usedRange: null },
       ],
     });
+  });
+
+  it("adds, renames and deletes sheets", async () => {
+    const excel = createFakeExcel();
+    const { tools } = createExcelToolset(excel.run);
+    const add = byName(tools, "add_sheet");
+    const args = add.parse({ name: "Summary", after: "sheet1" });
+    expect(await add.preview!(args)).toEqual({
+      action: "Add sheet",
+      target: 'After sheet "sheet1"',
+      content: 'New sheet "Summary"',
+    });
+    expect(await add.execute(args)).toEqual({ added: "Summary", position: 2, active: false });
+    expect(excel.sheets.map((sheet) => sheet.name)).toEqual(["Sheet1", "Summary", "Data"]);
+    await call(tools, "add_sheet", { name: "Notes", activate: true });
+    expect(excel.book.active.name).toBe("Notes");
+    await expect(call(tools, "add_sheet", { name: "data" })).rejects.toThrow(/already exists/);
+    expect(() => add.parse({ name: "Q1/Q2" })).toThrow(/at most 31 characters, without/);
+    expect(() => add.parse({ name: "x".repeat(32) })).toThrow(ToolArgumentError);
+
+    const rename = byName(tools, "rename_sheet");
+    expect(await rename.preview!(rename.parse({ name: "Data", newName: "Raw data" }))).toEqual({
+      action: "Rename sheet",
+      target: 'Sheet "Data"',
+      current: "Data",
+      content: "Raw data",
+    });
+    expect(await call(tools, "rename_sheet", { name: "Data", newName: "Raw data" })).toEqual({
+      renamed: "Data",
+      to: "Raw data",
+    });
+    await expect(call(tools, "rename_sheet", { name: "Nope", newName: "x" })).rejects.toThrow(
+      /no sheet named "Nope". Sheets: "Sheet1", "Summary", "Raw data", "Notes"/
+    );
+
+    excel.sheets[2].set("A1:B2", [
+      ["k", "v"],
+      ["a", "=1+1"],
+    ]);
+    excel.sheets[2].tables.add("A1:B2", true);
+    const remove = byName(tools, "delete_sheet");
+    expect(await remove.preview!(remove.parse({ name: "Raw data" }))).toEqual({
+      action: "Delete sheet",
+      target: 'Sheet "Raw data"',
+      content: "",
+      current: "k\tv\na\t=1+1\nTables: Table1",
+    });
+    expect(await call(tools, "delete_sheet", { name: "raw data" })).toEqual({
+      deleted: "Raw data",
+    });
+    expect(excel.sheets.map((sheet) => sheet.name)).toEqual(["Sheet1", "Summary", "Notes"]);
+    expect((await remove.preview!(remove.parse({ name: "Notes" }))).current).toBe("(empty)");
+  });
+
+  it("inserts and deletes rows, columns and cells", async () => {
+    const excel = createFakeExcel();
+    const sheet = excel.sheets[0];
+    sheet.set("A1:C3", [
+      [1, 2, 3],
+      [4, 5, 6],
+      [7, 8, 9],
+    ]);
+    const { tools } = createExcelToolset(excel.run);
+    const insert = byName(tools, "insert_cells");
+    const rows = insert.parse({ address: "2:2", shift: "right" });
+    expect(rows.shift).toBe("down");
+    expect(await insert.preview!(rows)).toEqual({
+      action: "Insert cells",
+      target: "2:2",
+      content: "Blank cells; the cells there move down",
+    });
+    expect(await insert.execute(rows)).toEqual({ inserted: "Sheet1!2:2", shifted: "down" });
+    expect(sheet.getRange("A1:C4").values).toEqual([
+      [1, 2, 3],
+      ["", "", ""],
+      [4, 5, 6],
+      [7, 8, 9],
+    ]);
+    await call(tools, "insert_cells", { address: "B:B" });
+    expect(sheet.getRange("A1:D1").values).toEqual([[1, "", 2, 3]]);
+    await call(tools, "insert_cells", { address: "A3", shift: "right" });
+    expect(sheet.getRange("A3:E3").values).toEqual([["", 4, "", 5, 6]]);
+
+    const remove = byName(tools, "delete_cells");
+    const column = remove.parse({ address: "B:B" });
+    expect(column.shift).toBe("left");
+    expect(await remove.preview!(column)).toEqual({
+      action: "Delete cells",
+      target: "B:B (the cells after move left)",
+      content: "",
+      current: "\n\n4\n",
+    });
+    await remove.execute(column);
+    await call(tools, "delete_cells", { address: "2:2" });
+    expect(sheet.getRange("A1:D3").values).toEqual([
+      [1, 2, 3, ""],
+      ["", "", 5, 6],
+      [7, 8, 9, ""],
+    ]);
+    const cells = remove.parse({ address: "A2:B2", shift: "left" });
+    expect((await remove.preview!(cells)).current).toBe("(empty)");
+    expect(() => remove.parse({ address: "A1", shift: "down" })).toThrow(/up or left/);
+  });
+
+  it("clears contents or formats and shows what goes", async () => {
+    const excel = createFakeExcel();
+    const sheet = excel.sheets[0];
+    sheet.set("A1:B2", [
+      ["x", 1],
+      ["y", "=B1*2"],
+    ]);
+    sheet.numberFormats.set("1,1", "0.00");
+    const { tools } = createExcelToolset(excel.run);
+    const clear = byName(tools, "clear_range");
+    expect(await clear.preview!(clear.parse({ address: "A1:B2" }))).toEqual({
+      action: "Clear contents",
+      target: "A1:B2",
+      content: "",
+      current: "x\t1\ny\t=B1*2",
+    });
+    expect(await clear.preview!(clear.parse({ address: "A1:B2", what: "formats" }))).toEqual({
+      action: "Clear formats",
+      target: "A1:B2",
+      content: "Formats removed; values stay",
+    });
+    expect(await call(tools, "clear_range", { address: "B1:B2", what: "formats" })).toEqual({
+      cleared: "Sheet1!B1:B2",
+      what: "formats",
+    });
+    expect(sheet.numberFormats.size).toBe(0);
+    expect(sheet.getRange("B2").formulas).toEqual([["=B1*2"]]);
+    await call(tools, "clear_range", { address: "A:A" });
+    expect(sheet.getRange("A1:B2").values).toEqual([
+      ["", 1],
+      ["", "=B1*2"],
+    ]);
+    expect(() => clear.parse({ address: "A1", what: "comments" })).toThrow(
+      /contents, formats, all/
+    );
   });
 
   it("surfaces Office errors such as a missing sheet", async () => {

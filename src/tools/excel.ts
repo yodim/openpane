@@ -178,6 +178,97 @@ function parseValues(raw: Record<string, unknown>): CellValue[][] {
   );
 }
 
+const PREVIEW_ROWS = 20;
+const PREVIEW_COLUMNS = 10;
+
+/** A short tab-separated excerpt of what a range holds, for confirmation cards. */
+async function contentExcerpt(context: Excel.RequestContext, target: Excel.Range): Promise<string> {
+  const range = await trimToUsed(context, target);
+  if (!range) return "(empty)";
+  range.load(["rowCount", "columnCount"]);
+  await context.sync();
+  const rows = Math.min(range.rowCount, PREVIEW_ROWS);
+  const columns = Math.min(range.columnCount, PREVIEW_COLUMNS);
+  const window = range.getCell(0, 0).getResizedRange(rows - 1, columns - 1);
+  window.load("formulas");
+  await context.sync();
+  const values = window.formulas as CellValue[][];
+  if (values.every((row) => row.every((cell) => cell === ""))) return "(empty)";
+  const more =
+    rows < range.rowCount || columns < range.columnCount
+      ? `\n… (${range.rowCount} rows × ${range.columnCount} columns in all)`
+      : "";
+  return clip(valuesToTsv(values), 1000) + more;
+}
+
+const SHEET_NAME_CHARS = /[:\\/?*[\]]/;
+
+function parseSheetName(raw: Record<string, unknown>, key: string): string {
+  const name = requireString(raw, key).trim();
+  if (
+    name.length > 31 ||
+    SHEET_NAME_CHARS.test(name) ||
+    name.startsWith("'") ||
+    name.endsWith("'")
+  ) {
+    throw new ToolArgumentError(
+      `"${key}" must be a sheet name of at most 31 characters, without : \\ / ? * [ ] and not starting or ending with an apostrophe.`
+    );
+  }
+  return name;
+}
+
+/** Loads the sheets and finds one by name (case ignored, as Excel does). */
+async function findSheet(
+  context: Excel.RequestContext,
+  name: string
+): Promise<{ sheet: Excel.Worksheet; sheets: Excel.Worksheet[] }> {
+  const collection = context.workbook.worksheets;
+  collection.load("items/name");
+  await context.sync();
+  const sheets = collection.items;
+  const sheet = sheets.find((item) => item.name.toLowerCase() === name.toLowerCase());
+  if (!sheet) {
+    throw new Error(
+      `There is no sheet named "${name}". Sheets: ${sheets.map((item) => `"${item.name}"`).join(", ")}.`
+    );
+  }
+  return { sheet, sheets };
+}
+
+function checkFreeName(sheets: Excel.Worksheet[], name: string, except?: Excel.Worksheet): void {
+  if (sheets.some((item) => item !== except && item.name.toLowerCase() === name.toLowerCase())) {
+    throw new Error(`A sheet named "${name}" already exists.`);
+  }
+}
+
+type Shift = "down" | "right" | "up" | "left";
+
+/** Whole rows only move vertically and whole columns horizontally; otherwise the given shift. */
+function shiftFor(
+  address: string,
+  given: Shift | undefined,
+  vertical: Shift,
+  horizontal: Shift
+): Shift {
+  const box = boxOf(address);
+  if (box && box.c1 - box.c0 + 1 === SHEET_COLUMNS) return vertical;
+  if (box && box.r1 - box.r0 + 1 === SHEET_ROWS) return horizontal;
+  return given ?? vertical;
+}
+
+function parseShift(raw: Record<string, unknown>, allowed: [Shift, Shift]): Shift | undefined {
+  if (raw.shift === undefined || raw.shift === null) return undefined;
+  const shift = requireString(raw, "shift").toLowerCase() as Shift;
+  if (!allowed.includes(shift)) {
+    throw new ToolArgumentError(`"shift" must be ${allowed[0]} or ${allowed[1]}.`);
+  }
+  return shift;
+}
+
+const CLEAR_MODES = { contents: "Contents", formats: "Formats", all: "All" } as const;
+type ClearMode = keyof typeof CLEAR_MODES;
+
 export function valuesToTsv(values: CellValue[][]): string {
   return values.map((row) => row.map((cell) => String(cell)).join("\t")).join("\n");
 }
@@ -378,7 +469,274 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
       }),
   });
 
-  return [getSelection, readRange, listSheets, writeRange, setFormula];
+  const addSheet = defineTool<{ name: string; after?: string; activate: boolean }>({
+    name: "add_sheet",
+    description:
+      "Adds an empty worksheet, at the end or after a given sheet. It becomes the active sheet only if activate is true.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Name of the new sheet (at most 31 characters)." },
+        after: {
+          type: "string",
+          description: "Put the new sheet after this sheet (default: at the end).",
+        },
+        activate: { type: "boolean", description: "Show the new sheet (default false)." },
+      },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: EXCEL_1_2,
+    parse: (raw) => ({
+      name: parseSheetName(raw, "name"),
+      ...(raw.after === undefined || raw.after === null
+        ? {}
+        : { after: requireString(raw, "after") }),
+      activate: optionalBoolean(raw, "activate", false),
+    }),
+    preview: ({ name, after }) => ({
+      action: "Add sheet",
+      target: after === undefined ? "At the end of the workbook" : `After sheet "${after}"`,
+      content: `New sheet "${name}"`,
+    }),
+    execute: ({ name, after, activate }) =>
+      run(async (context) => {
+        const collection = context.workbook.worksheets;
+        collection.load("items/name");
+        await context.sync();
+        checkFreeName(collection.items, name);
+        const anchor = after === undefined ? undefined : (await findSheet(context, after)).sheet;
+        if (anchor) anchor.load("position");
+        const sheet = collection.add(name);
+        if (activate) sheet.activate();
+        await context.sync();
+        if (anchor) {
+          sheet.position = anchor.position + 1;
+          await context.sync();
+        }
+        sheet.load("name,position");
+        await context.sync();
+        return { added: sheet.name, position: sheet.position + 1, active: activate };
+      }),
+  });
+
+  const renameSheet = defineTool<{ name: string; newName: string }>({
+    name: "rename_sheet",
+    description: "Renames a worksheet. Formulas that refer to it follow the new name.",
+    parameters: {
+      type: "object",
+      properties: {
+        name: { type: "string", description: "Current name of the sheet." },
+        newName: { type: "string", description: "New name (at most 31 characters)." },
+      },
+      required: ["name", "newName"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: EXCEL_1_2,
+    parse: (raw) => ({ name: requireString(raw, "name"), newName: parseSheetName(raw, "newName") }),
+    preview: ({ name, newName }) => ({
+      action: "Rename sheet",
+      target: `Sheet "${name}"`,
+      current: name,
+      content: newName,
+    }),
+    execute: ({ name, newName }) =>
+      run(async (context) => {
+        const { sheet, sheets } = await findSheet(context, name);
+        checkFreeName(sheets, newName, sheet);
+        const oldName = sheet.name;
+        sheet.name = newName;
+        await context.sync();
+        return { renamed: oldName, to: newName };
+      }),
+  });
+
+  const deleteSheet = defineTool<{ name: string }>({
+    name: "delete_sheet",
+    description: "Deletes a worksheet with everything on it.",
+    parameters: {
+      type: "object",
+      properties: { name: { type: "string", description: "Name of the sheet to delete." } },
+      required: ["name"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: EXCEL_1_2,
+    parse: (raw) => ({ name: requireString(raw, "name") }),
+    preview: ({ name }) =>
+      run(async (context) => {
+        const { sheet } = await findSheet(context, name);
+        const tables = sheet.tables;
+        tables.load("items/name");
+        const charts = sheet.charts;
+        charts.load("items/name");
+        const excerpt = await contentExcerpt(context, sheet.getRange("1:1048576"));
+        const extras = [
+          tables.items.length > 0 ? `Tables: ${tables.items.map((t) => t.name).join(", ")}` : "",
+          charts.items.length > 0 ? `Charts: ${charts.items.map((c) => c.name).join(", ")}` : "",
+        ].filter(Boolean);
+        return {
+          action: "Delete sheet",
+          target: `Sheet "${sheet.name}"`,
+          content: "",
+          current: [excerpt, ...extras].join("\n"),
+        };
+      }),
+    execute: ({ name }) =>
+      run(async (context) => {
+        const { sheet } = await findSheet(context, name);
+        const deleted = sheet.name;
+        sheet.delete();
+        await context.sync();
+        return { deleted };
+      }),
+  });
+
+  const insertCells = defineTool<{ address: string; shift: Shift }>({
+    name: "insert_cells",
+    description:
+      'Inserts blank cells at a range, moving the cells there down or right. Use whole rows ("5:6") to insert rows and whole columns ("C:D") to insert columns. Formulas that refer to moved cells follow them.',
+    parameters: {
+      type: "object",
+      properties: {
+        address: { type: "string", description: 'A1-style address, e.g. "Sheet1!5:6" or "C:C".' },
+        shift: {
+          type: "string",
+          enum: ["down", "right"],
+          description:
+            "Where the existing cells go (default down; implied for whole rows or columns).",
+        },
+      },
+      required: ["address"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: EXCEL_1_2,
+    parse: (raw) => {
+      const address = requireString(raw, "address");
+      return {
+        address,
+        shift: shiftFor(address, parseShift(raw, ["down", "right"]), "down", "right"),
+      };
+    },
+    preview: ({ address, shift }) => ({
+      action: "Insert cells",
+      target: address,
+      content: `Blank cells; the cells there move ${shift}`,
+    }),
+    execute: ({ address, shift }) =>
+      run(async (context) => {
+        const inserted = getRange(context, address).insert(shift === "down" ? "Down" : "Right");
+        inserted.load("address");
+        await context.sync();
+        return { inserted: inserted.address, shifted: shift };
+      }),
+  });
+
+  const deleteCells = defineTool<{ address: string; shift: Shift }>({
+    name: "delete_cells",
+    description:
+      'Deletes cells, moving the cells after them up or left. Use whole rows ("5:6") to delete rows and whole columns ("C:D") to delete columns. To empty cells without moving others, use clear_range.',
+    parameters: {
+      type: "object",
+      properties: {
+        address: { type: "string", description: 'A1-style address, e.g. "Sheet1!5:6" or "C:C".' },
+        shift: {
+          type: "string",
+          enum: ["up", "left"],
+          description:
+            "Where the following cells go (default up; implied for whole rows or columns).",
+        },
+      },
+      required: ["address"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: EXCEL_1_2,
+    parse: (raw) => {
+      const address = requireString(raw, "address");
+      return { address, shift: shiftFor(address, parseShift(raw, ["up", "left"]), "up", "left") };
+    },
+    preview: ({ address, shift }) =>
+      run(async (context) => ({
+        action: "Delete cells",
+        target: `${address} (the cells after move ${shift})`,
+        content: "",
+        current: await contentExcerpt(context, getRange(context, address)),
+      })),
+    execute: ({ address, shift }) =>
+      run(async (context) => {
+        const range = getRange(context, address);
+        range.load("address");
+        await context.sync();
+        const deleted = range.address;
+        range.delete(shift === "up" ? "Up" : "Left");
+        await context.sync();
+        return { deleted, shifted: shift };
+      }),
+  });
+
+  const clearRange = defineTool<{ address: string; what: ClearMode }>({
+    name: "clear_range",
+    description:
+      "Empties cells without moving others: their contents (values and formulas, the default), their formats, or both.",
+    parameters: {
+      type: "object",
+      properties: {
+        address: { type: "string", description: 'A1-style address, e.g. "Sheet1!B2:D20".' },
+        what: { type: "string", enum: Object.keys(CLEAR_MODES), description: "Default contents." },
+      },
+      required: ["address"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: EXCEL_1_2,
+    parse: (raw) => {
+      const what = (
+        raw.what === undefined || raw.what === null ? "contents" : requireString(raw, "what")
+      ).toLowerCase();
+      if (!(what in CLEAR_MODES)) {
+        throw new ToolArgumentError(
+          `"what" must be one of ${Object.keys(CLEAR_MODES).join(", ")}.`
+        );
+      }
+      return { address: requireString(raw, "address"), what: what as ClearMode };
+    },
+    preview: ({ address, what }) =>
+      run(async (context) => ({
+        action:
+          what === "formats" ? "Clear formats" : what === "all" ? "Clear cells" : "Clear contents",
+        target: address,
+        content: what === "formats" ? "Formats removed; values stay" : "",
+        ...(what === "formats"
+          ? {}
+          : { current: await contentExcerpt(context, getRange(context, address)) }),
+      })),
+    execute: ({ address, what }) =>
+      run(async (context) => {
+        const range = getRange(context, address);
+        range.clear(CLEAR_MODES[what]);
+        range.load("address");
+        await context.sync();
+        return { cleared: range.address, what };
+      }),
+  });
+
+  return [
+    getSelection,
+    readRange,
+    listSheets,
+    writeRange,
+    setFormula,
+    insertCells,
+    deleteCells,
+    clearRange,
+    addSheet,
+    renameSheet,
+    deleteSheet,
+  ];
 }
 
 export function createExcelToolset(run: ExcelRun): HostToolset {
