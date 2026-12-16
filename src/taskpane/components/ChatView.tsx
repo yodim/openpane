@@ -197,7 +197,11 @@ export function ChatView(props: ChatViewProps) {
     const useTools = !noToolModels.current.has(model) && toolset.tools.length > 0;
     const system: ChatMessage = {
       role: "system",
-      content: buildSystemPrompt(toolset.hostName, useTools),
+      content: buildSystemPrompt(
+        toolset.hostName,
+        useTools,
+        toolset.tools.map((tool) => tool.name)
+      ),
     };
     const provider = createOpenAICompatibleProvider({
       baseUrl: settings.baseUrl,

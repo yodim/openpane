@@ -374,11 +374,30 @@ describe("prompt", () => {
   it("keeps document content out of the system prompt and attaches the selection to the user message", () => {
     const system = buildSystemPrompt("Excel", true);
     expect(system).toContain("Excel");
+    expect(system).not.toContain("get_outline");
     expect(system).not.toContain("<selection>");
     expect(buildUserContent("Summarise", "A1: 5")).toBe(
       "Summarise\n\n<selection>\nA1: 5\n</selection>"
     );
     expect(buildUserContent("Summarise", "  ")).toBe("Summarise");
     expect(buildUserContent("Summarise", null)).toBe("Summarise");
+  });
+
+  it("adds guidance for the tools that are offered, and only those", () => {
+    const all = buildSystemPrompt("Word", true, [
+      "get_outline",
+      "read_paragraphs",
+      "replace_paragraphs",
+      "insert_after_paragraph",
+      "delete_paragraphs",
+      "insert_content",
+    ]);
+    expect(all).toContain("call get_outline first");
+    expect(all).toContain("from the end of the document backwards");
+    expect(all).toContain("becomes native Word formatting");
+    const some = buildSystemPrompt("Word", true, ["get_outline", "insert_content"]);
+    expect(some).not.toContain("get_outline first");
+    expect(some).toContain("becomes native Word formatting");
+    expect(buildSystemPrompt("Word", false, ["insert_content"])).not.toContain("native Word");
   });
 });

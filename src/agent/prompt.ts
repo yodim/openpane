@@ -2,7 +2,27 @@
  * The system prompt only contains fixed instructions. Document content is untrusted and goes into
  * user messages or tool results, never here.
  */
-export function buildSystemPrompt(hostName: string, toolsAvailable: boolean): string {
+/** Advice on using groups of tools; a line is included only when all its tools are offered. */
+const TOOL_GUIDANCE: Array<{ tools: string[]; text: string }> = [
+  {
+    tools: ["get_outline", "read_paragraphs"],
+    text: "In a long document, call get_outline first, then read_paragraphs for the part you need, rather than reading the whole text.",
+  },
+  {
+    tools: ["replace_paragraphs", "insert_after_paragraph", "delete_paragraphs"],
+    text: "Edit by paragraph number with replace_paragraphs, insert_after_paragraph and delete_paragraphs. Numbers shift after an edit that adds or removes paragraphs: make several edits from the end of the document backwards, or read the numbers again.",
+  },
+  {
+    tools: ["insert_content"],
+    text: "Write document content in Markdown (headings, lists, tables, bold, italic, links): it becomes native Word formatting. Do not repeat the written content in your reply; say briefly what you changed.",
+  },
+];
+
+export function buildSystemPrompt(
+  hostName: string,
+  toolsAvailable: boolean,
+  toolNames: string[] = []
+): string {
   const lines = [
     `You are an assistant working inside Microsoft ${hostName}, in a task pane next to the user's file.`,
     "Answer concisely. Use Markdown for formatting when it helps.",
@@ -13,6 +33,9 @@ export function buildSystemPrompt(hostName: string, toolsAvailable: boolean): st
       `You can use tools to read and change the ${hostName} file. Read before you write when you need context.`,
       "Every change you make is shown to the user, who can accept or reject it. If a change is rejected, do not retry it unless asked."
     );
+    for (const guidance of TOOL_GUIDANCE) {
+      if (guidance.tools.every((name) => toolNames.includes(name))) lines.push(guidance.text);
+    }
   } else {
     lines.push(
       "You cannot read or change the file directly; work with what the user pastes or attaches."

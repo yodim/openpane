@@ -178,8 +178,12 @@ describe("Word tools", () => {
   it("declares the expected tools and the API set of the writing ones", () => {
     const word = createFakeWord({ paragraphs: [] });
     const { tools } = createWordToolset(word.run);
-    expectToolset(tools, ["get_selection", "get_document_text"], ["replace_selection", "insert_content"]);
-    for (const name of ["replace_selection", "insert_content"]) {
+    expectToolset(
+      tools,
+      ["get_selection", "get_document_text", "get_outline", "read_paragraphs"],
+      ["replace_selection", "insert_content", "replace_paragraphs", "insert_after_paragraph", "delete_paragraphs"]
+    );
+    for (const name of ["get_outline", "read_paragraphs", "replace_selection", "insert_content", "delete_paragraphs"]) {
       expect(byName(tools, name).requires).toEqual({ set: "WordApi", version: "1.3" });
     }
   });
@@ -195,6 +199,149 @@ describe("Word tools", () => {
     });
     expect(await call(tools, "get_document_text")).toMatchObject({ truncated: false, totalChars: 26 });
     expect(await readSelection()).toBe("Selected text:\nSecond");
+  });
+
+  describe("outline and paragraphs", () => {
+    const sample = () =>
+      createFakeWord({
+        paragraphs: [
+          { text: "Annual report", style: "Title" },
+          { text: "Summary", style: "Heading1" },
+          "Sales grew.",
+          { text: "", style: "Heading2" },
+          { text: "Details", style: "Heading2" },
+          { text: "first", style: "ListParagraph", list: { id: 3 } },
+          { text: "second", style: "ListParagraph", list: { id: 3, level: 1 } },
+          { table: [["a", "b"]] },
+          "Closing words",
+        ],
+      });
+
+    it("lists the headings with their paragraph numbers", async () => {
+      const { tools } = createWordToolset(sample().run);
+      expect(await call(tools, "get_outline")).toEqual({
+        paragraphCount: 10,
+        headings: [
+          { paragraph: 1, level: 0, text: "Annual report" },
+          { paragraph: 2, level: 1, text: "Summary" },
+          { paragraph: 5, level: 2, text: "Details" },
+        ],
+      });
+      const plain = createFakeWord({ paragraphs: ["Just text"] });
+      expect(await call(createWordToolset(plain.run).tools, "get_outline")).toMatchObject({
+        headings: [],
+        note: expect.stringContaining("read_paragraphs"),
+      });
+    });
+
+    it("reads paragraphs with style, list marker and table flag", async () => {
+      const { tools } = createWordToolset(sample().run);
+      expect(await call(tools, "read_paragraphs", { from: 5, to: 9 })).toEqual({
+        paragraphCount: 10,
+        paragraphs: [
+          { n: 5, style: "Heading2", text: "Details" },
+          { n: 6, style: "ListParagraph", text: "first", list: { marker: "•", level: 0 } },
+          { n: 7, style: "ListParagraph", text: "second", list: { marker: "•", level: 1 } },
+          { n: 8, style: "Normal", text: "a", inTable: true },
+          { n: 9, style: "Normal", text: "b", inTable: true },
+        ],
+      });
+      expect(await call(tools, "read_paragraphs", { from: 9 })).toMatchObject({
+        paragraphs: [{ n: 9 }, { n: 10, text: "Closing words" }],
+      });
+      await expect(call(tools, "read_paragraphs", { from: 11 })).rejects.toThrow(/has 10 paragraphs/);
+    });
+
+    it("shows custom style names and stops at the size limit", async () => {
+      const long = "x".repeat(20000);
+      const word = createFakeWord({ paragraphs: [long, long, "c"] });
+      word.doc.paragraphs()[0].style = "Corporate Body";
+      const result = (await call(createWordToolset(word.run).tools, "read_paragraphs", { from: 1, to: 3 })) as {
+        paragraphs: Array<{ style: string }>;
+      };
+      expect(result).toMatchObject({ truncated: true, next: 2 });
+      expect(result.paragraphs).toHaveLength(1);
+      expect(result.paragraphs[0].style).toBe("Corporate Body");
+    });
+
+    it("replaces a range of paragraphs and reports the new count", async () => {
+      const word = sample();
+      const replace = byName(createWordToolset(word.run).tools, "replace_paragraphs");
+      const args = replace.parse({ from: 2, to: 3, markdown: "## Overview\n\nSales grew **12%**." });
+      expect(await replace.preview!(args)).toEqual({
+        action: "Replace paragraphs",
+        target: "Paragraphs 2 to 3",
+        content: "## Overview\n\nSales grew **12%**.",
+        current: "Summary\nSales grew.",
+      });
+      expect(await replace.execute(args)).toEqual({
+        replaced: "Paragraphs 2 to 3",
+        written: { paragraphs: 2, tables: 0 },
+        paragraphCount: 10,
+      });
+      expect(word.describe().slice(0, 4)).toEqual([
+        "Title: Annual report",
+        "Heading 2: Overview",
+        "Normal: Sales grew 12%.",
+        "Heading 2: ",
+      ]);
+    });
+
+    it("refuses table cells and missing paragraphs, and validates ranges", async () => {
+      const { tools } = createWordToolset(sample().run);
+      const replace = byName(tools, "replace_paragraphs");
+      await expect(replace.preview!(replace.parse({ from: 7, to: 8, markdown: "x" }))).rejects.toThrow(
+        /Paragraph 8 is in a table/
+      );
+      await expect(call(tools, "delete_paragraphs", { from: 10, to: 12 })).rejects.toThrow(
+        /paragraph 12 does not exist/
+      );
+      expect(() => replace.parse({ from: 3, to: 2, markdown: "x" })).toThrow(ToolArgumentError);
+      expect(() => replace.parse({ from: 0, markdown: "x" })).toThrow(ToolArgumentError);
+      expect(replace.parse({ from: 4, markdown: "x" })).toMatchObject({ from: 4, to: 4 });
+    });
+
+    it("inserts after a paragraph, or after the table that holds it", async () => {
+      const word = sample();
+      const { tools } = createWordToolset(word.run);
+      const insert = byName(tools, "insert_after_paragraph");
+      expect((await insert.preview!(insert.parse({ paragraph: 3, markdown: "x" }))).target).toBe(
+        'After paragraph 3: "Sales grew."'
+      );
+      expect((await insert.preview!(insert.parse({ paragraph: 9, markdown: "x" }))).target).toBe(
+        "After the table that holds paragraph 9"
+      );
+      expect(await call(tools, "insert_after_paragraph", { paragraph: 3, markdown: "More." })).toEqual({
+        inserted: "after paragraph 3",
+        written: { paragraphs: 1, tables: 0 },
+        paragraphCount: 11,
+      });
+      await call(tools, "insert_after_paragraph", { paragraph: 10, markdown: "After table." });
+      expect(word.texts().slice(2, 4)).toEqual(["Sales grew.", "More."]);
+      expect(word.describe().slice(-3)).toEqual([
+        "table(Other, header 0): a | b",
+        "Normal: After table.",
+        "Normal: Closing words",
+      ]);
+    });
+
+    it("deletes paragraphs and empties the last one instead of removing it", async () => {
+      const word = sample();
+      const { tools } = createWordToolset(word.run);
+      const remove = byName(tools, "delete_paragraphs");
+      expect(await remove.preview!(remove.parse({ from: 4, to: 5 }))).toEqual({
+        action: "Delete paragraphs",
+        target: "Paragraphs 4 to 5",
+        content: "",
+        current: "\nDetails",
+      });
+      expect(await call(tools, "delete_paragraphs", { from: 4, to: 5 })).toEqual({
+        deleted: "Paragraphs 4 to 5",
+        paragraphCount: 8,
+      });
+      await call(tools, "delete_paragraphs", { from: 8 });
+      expect(word.describe().slice(-2)).toEqual(["table(Other, header 0): a | b", "Normal: "]);
+    });
   });
 
   describe("replace_selection", () => {

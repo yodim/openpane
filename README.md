@@ -13,12 +13,13 @@ hosted provider. You bring the endpoint and the key; OpenPane ships with neither
 | Host | Read tools | Write tools |
 |---|---|---|
 | Excel | `get_selection`, `read_range`, `list_sheets` | `write_range`, `set_formula` |
-| Word | `get_selection`, `get_document_text` | `replace_selection`, `insert_content` |
+| Word | `get_selection`, `get_document_text`, `get_outline`, `read_paragraphs` | `replace_selection`, `insert_content`, `replace_paragraphs`, `insert_after_paragraph`, `delete_paragraphs` |
 | PowerPoint | `get_selected_slide_text`, `list_slides` | `add_text_box`, `add_slide_with_text` |
 
 In Word, the model writes Markdown and OpenPane turns it into native content: headings use the
 Heading 1 to 6 styles, lists become Word lists, tables become Word tables, and bold, italic and
-links are kept.
+links are kept. In a long document the model reads the outline (headings with paragraph numbers)
+first, then the paragraphs it needs, and edits by paragraph number.
 
 Each tool is offered only when the running Office supports the API it needs, so an older version
 gets fewer tools rather than tools that fail. The Word writing tools need WordApi 1.3 (Word 2019 or

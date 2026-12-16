@@ -8,6 +8,7 @@ import {
   clip,
   defineTool,
   optionalInteger,
+  requireInteger,
   requireString,
   truncate,
 } from "./common";
@@ -93,6 +94,89 @@ async function resolveSelection(
 
 function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? "" : "s"}`;
+}
+
+const HEADING_LEVELS: Record<string, number> = {
+  Title: 0,
+  Heading1: 1,
+  Heading2: 2,
+  Heading3: 3,
+  Heading4: 4,
+  Heading5: 5,
+  Heading6: 6,
+  Heading7: 7,
+  Heading8: 8,
+  Heading9: 9,
+};
+const MAX_OUTLINE_HEADINGS = 500;
+const DEFAULT_READ_PARAGRAPHS = 50;
+const MAX_READ_PARAGRAPHS = 200;
+const MAX_READ_CHARS = 30000;
+
+const PARAGRAPH_NUMBERS =
+  "Paragraphs are numbered from 1 in document order, table cells included, as get_outline and read_paragraphs show them.";
+const NUMBERS_SHIFT =
+  "Paragraph numbers after the edit change: read them again before another edit, or edit from the end of the document backwards.";
+
+/** Every paragraph of the body, table cells included, with the given properties loaded. */
+async function loadParagraphs(
+  context: Word.RequestContext,
+  properties: string
+): Promise<Word.Paragraph[]> {
+  const paragraphs = context.document.body.paragraphs;
+  paragraphs.load(properties);
+  await context.sync();
+  return paragraphs.items;
+}
+
+async function countParagraphs(context: Word.RequestContext): Promise<number> {
+  return (await loadParagraphs(context, "$none")).length;
+}
+
+function parseRange(raw: Record<string, unknown>): { from: number; to: number } {
+  const from = requireInteger(raw, "from", 1);
+  const to = raw.to === undefined || raw.to === null ? from : requireInteger(raw, "to", 1);
+  if (to < from) throw new ToolArgumentError('"to" must be greater than or equal to "from".');
+  return { from, to };
+}
+
+const RANGE_PROPERTIES = {
+  from: { type: "integer", minimum: 1, description: "First paragraph number." },
+  to: {
+    type: "integer",
+    minimum: 1,
+    description: "Last paragraph number, included (default: same as from).",
+  },
+};
+
+/** Picks paragraphs from..to (numbered from 1) and checks that they can be edited whole. */
+function pickParagraphs(items: Word.Paragraph[], from: number, to: number): Word.Paragraph[] {
+  if (to > items.length) {
+    throw new Error(
+      `The document has ${plural(items.length, "paragraph")}: paragraph ${to} does not exist.`
+    );
+  }
+  const picked = items.slice(from - 1, to);
+  const inTable = picked.findIndex((paragraph) => paragraph.tableNestingLevel > 0);
+  if (inTable !== -1) {
+    throw new Error(
+      `Paragraph ${from + inTable} is in a table. Table cells cannot be edited by paragraph number: use replace_selection or replace_text for text in a table.`
+    );
+  }
+  return picked;
+}
+
+function rangeLabel(from: number, to: number): string {
+  return from === to ? `Paragraph ${from}` : `Paragraphs ${from} to ${to}`;
+}
+
+function excerpt(text: string, maxChars = 60): string {
+  const trimmed = text.trim().replace(/\s+/g, " ");
+  return trimmed.length <= maxChars ? trimmed : `${trimmed.slice(0, maxChars)}…`;
+}
+
+function joinText(paragraphs: Word.Paragraph[]): string {
+  return paragraphs.map((paragraph) => paragraph.text).join("\n");
 }
 
 export function createWordTools(run: WordRun): AnyToolSpec[] {
@@ -261,7 +345,261 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
       }),
   });
 
-  return [getSelection, getDocumentText, replaceSelection, insertContent];
+  const getOutline = defineTool<Record<string, never>>({
+    name: "get_outline",
+    description:
+      "Returns the structure of the document: its number of paragraphs and every heading with its paragraph number and level (0 for the Title style, 1 to 9 for Heading 1 to 9). Call it first in a long document, then read_paragraphs for the part you need.",
+    parameters: { type: "object", properties: {}, additionalProperties: false },
+    kind: "read",
+    requires: WORD_1_3,
+    parse: () => ({}),
+    execute: () =>
+      run(async (context) => {
+        const items = await loadParagraphs(context, "text,styleBuiltIn");
+        const headings: Array<{ paragraph: number; level: number; text: string }> = [];
+        items.forEach((paragraph, index) => {
+          const level = HEADING_LEVELS[paragraph.styleBuiltIn];
+          if (level !== undefined && paragraph.text.trim() !== "") {
+            headings.push({ paragraph: index + 1, level, text: excerpt(paragraph.text, 200) });
+          }
+        });
+        return {
+          paragraphCount: items.length,
+          headings: headings.slice(0, MAX_OUTLINE_HEADINGS),
+          ...(headings.length > MAX_OUTLINE_HEADINGS ? { truncated: true } : {}),
+          ...(headings.length === 0
+            ? {
+                note: "No paragraph uses a heading style. Read the document by paragraph number with read_paragraphs.",
+              }
+            : {}),
+        };
+      }),
+  });
+
+  const readParagraphs = defineTool<{ from: number; to: number }>({
+    name: "read_paragraphs",
+    description: `Returns paragraphs from..to with their number, style, list marker and whether they are in a table. ${PARAGRAPH_NUMBERS} Reads up to ${MAX_READ_PARAGRAPHS} paragraphs per call (default ${DEFAULT_READ_PARAGRAPHS}).`,
+    parameters: {
+      type: "object",
+      properties: {
+        from: RANGE_PROPERTIES.from,
+        to: {
+          type: "integer",
+          minimum: 1,
+          description: `Last paragraph number, included (default: from + ${DEFAULT_READ_PARAGRAPHS - 1}).`,
+        },
+      },
+      required: ["from"],
+      additionalProperties: false,
+    },
+    kind: "read",
+    requires: WORD_1_3,
+    parse: (raw) => {
+      const from = requireInteger(raw, "from", 1);
+      const to =
+        optionalInteger(raw, "to", from, from + MAX_READ_PARAGRAPHS - 1) ??
+        from + DEFAULT_READ_PARAGRAPHS - 1;
+      return { from, to };
+    },
+    execute: ({ from, to }) =>
+      run(async (context) => {
+        const items = await loadParagraphs(
+          context,
+          "text,style,styleBuiltIn,tableNestingLevel,isListItem"
+        );
+        if (from > items.length) {
+          throw new Error(`The document has ${plural(items.length, "paragraph")}.`);
+        }
+        const picked = items.slice(from - 1, Math.min(to, items.length));
+        const listItems = picked.map((paragraph) =>
+          paragraph.isListItem ? paragraph.listItem.load("level,listString") : null
+        );
+        if (listItems.some((item) => item !== null)) await context.sync();
+
+        const paragraphs: Array<Record<string, unknown>> = [];
+        let chars = 0;
+        for (const [index, paragraph] of picked.entries()) {
+          chars += paragraph.text.length;
+          if (chars > MAX_READ_CHARS && paragraphs.length > 0) break;
+          const listItem = listItems[index];
+          paragraphs.push({
+            n: from + index,
+            style: paragraph.styleBuiltIn === "Other" ? paragraph.style : paragraph.styleBuiltIn,
+            text: paragraph.text,
+            ...(listItem ? { list: { marker: listItem.listString, level: listItem.level } } : {}),
+            ...(paragraph.tableNestingLevel > 0 ? { inTable: true } : {}),
+          });
+        }
+        const next = from + paragraphs.length;
+        return {
+          paragraphCount: items.length,
+          paragraphs,
+          ...(paragraphs.length < picked.length ? { truncated: true, next } : {}),
+        };
+      }),
+  });
+
+  const replaceParagraphs = defineTool<{
+    from: number;
+    to: number;
+    markdown: string;
+    blocks: MarkdownBlock[];
+  }>({
+    name: "replace_paragraphs",
+    description: `Replaces paragraphs from..to with new content. ${PARAGRAPH_NUMBERS} ${MARKDOWN_HELP} ${NUMBERS_SHIFT}`,
+    parameters: {
+      type: "object",
+      properties: {
+        ...RANGE_PROPERTIES,
+        markdown: { type: "string", description: "New content, in Markdown." },
+      },
+      required: ["from", "markdown"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: WORD_1_3,
+    parse: (raw) => ({ ...parseRange(raw), ...parseContent(raw) }),
+    preview: ({ from, to, markdown }) =>
+      run(async (context) => {
+        const items = await loadParagraphs(context, "text,tableNestingLevel");
+        const picked = pickParagraphs(items, from, to);
+        return {
+          action: "Replace paragraphs",
+          target: rangeLabel(from, to),
+          content: clip(markdown),
+          current: clip(joinText(picked), 1000),
+        };
+      }),
+    execute: ({ from, to, blocks }) =>
+      run(async (context) => {
+        const items = await loadParagraphs(context, "text,tableNestingLevel");
+        const picked = pickParagraphs(items, from, to);
+        const written = await writeBlocks(context, blocks, {
+          at: "afterParagraph",
+          paragraph: picked[picked.length - 1],
+        });
+        for (const paragraph of picked) paragraph.delete();
+        await context.sync();
+        return {
+          replaced: rangeLabel(from, to),
+          written,
+          paragraphCount: await countParagraphs(context),
+        };
+      }),
+  });
+
+  const insertAfterParagraph = defineTool<{
+    paragraph: number;
+    markdown: string;
+    blocks: MarkdownBlock[];
+  }>({
+    name: "insert_after_paragraph",
+    description: `Inserts new content after a paragraph; after the whole table when the paragraph is in a table. ${PARAGRAPH_NUMBERS} ${MARKDOWN_HELP} ${NUMBERS_SHIFT}`,
+    parameters: {
+      type: "object",
+      properties: {
+        paragraph: {
+          type: "integer",
+          minimum: 1,
+          description: "Number of the paragraph after which the content goes.",
+        },
+        markdown: { type: "string", description: "Content to insert, in Markdown." },
+      },
+      required: ["paragraph", "markdown"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: WORD_1_3,
+    parse: (raw) => ({ paragraph: requireInteger(raw, "paragraph", 1), ...parseContent(raw) }),
+    preview: ({ paragraph, markdown }) =>
+      run(async (context) => {
+        const items = await loadParagraphs(context, "text,tableNestingLevel");
+        const target = items[paragraph - 1];
+        if (!target) {
+          throw new Error(`The document has ${plural(items.length, "paragraph")}.`);
+        }
+        return {
+          action: "Insert content",
+          target:
+            target.tableNestingLevel > 0
+              ? `After the table that holds paragraph ${paragraph}`
+              : `After paragraph ${paragraph}: "${excerpt(target.text)}"`,
+          content: clip(markdown),
+        };
+      }),
+    execute: ({ paragraph, blocks }) =>
+      run(async (context) => {
+        const items = await loadParagraphs(context, "tableNestingLevel");
+        const target = items[paragraph - 1];
+        if (!target) {
+          throw new Error(`The document has ${plural(items.length, "paragraph")}.`);
+        }
+        const anchor: WriteAnchor =
+          target.tableNestingLevel > 0
+            ? { at: "afterTable", table: target.parentTable }
+            : { at: "afterParagraph", paragraph: target };
+        const written = await writeBlocks(context, blocks, anchor);
+        return {
+          inserted: `after paragraph ${paragraph}`,
+          written,
+          paragraphCount: await countParagraphs(context),
+        };
+      }),
+  });
+
+  const deleteParagraphs = defineTool<{ from: number; to: number }>({
+    name: "delete_paragraphs",
+    description: `Deletes paragraphs from..to. ${PARAGRAPH_NUMBERS} ${NUMBERS_SHIFT}`,
+    parameters: {
+      type: "object",
+      properties: RANGE_PROPERTIES,
+      required: ["from"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: WORD_1_3,
+    parse: parseRange,
+    preview: ({ from, to }) =>
+      run(async (context) => {
+        const items = await loadParagraphs(context, "text,tableNestingLevel");
+        const picked = pickParagraphs(items, from, to);
+        return {
+          action: "Delete paragraphs",
+          target: rangeLabel(from, to),
+          content: "",
+          current: clip(joinText(picked), 1000),
+        };
+      }),
+    execute: ({ from, to }) =>
+      run(async (context) => {
+        const items = await loadParagraphs(context, "text,tableNestingLevel,isListItem");
+        const picked = pickParagraphs(items, from, to);
+        for (const [index, paragraph] of picked.entries()) {
+          if (to === items.length && index === picked.length - 1) {
+            // Word always keeps a last paragraph: empty it instead.
+            paragraph.insertText("", "Replace");
+            paragraph.styleBuiltIn = "Normal";
+            if (paragraph.isListItem) paragraph.detachFromList();
+          } else {
+            paragraph.delete();
+          }
+        }
+        await context.sync();
+        return { deleted: rangeLabel(from, to), paragraphCount: await countParagraphs(context) };
+      }),
+  });
+
+  return [
+    getSelection,
+    getDocumentText,
+    getOutline,
+    readParagraphs,
+    replaceSelection,
+    insertContent,
+    replaceParagraphs,
+    insertAfterParagraph,
+    deleteParagraphs,
+  ];
 }
 
 function blockRunsOf(block: MarkdownBlock) {
