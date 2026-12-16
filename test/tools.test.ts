@@ -1,6 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { detectHost } from "../src/host/host";
-import { AnyToolSpec, ToolArgumentError, parseToolArguments, toToolDefinitions } from "../src/tools/common";
+import { detectHost, withSupportedTools } from "../src/host/host";
+import {
+  AnyToolSpec,
+  ToolArgumentError,
+  defineTool,
+  parseToolArguments,
+  supportedTools,
+  toToolDefinitions,
+} from "../src/tools/common";
 import { createExcelToolset, splitAddress } from "../src/tools/excel";
 import { createPowerPointToolset } from "../src/tools/powerpoint";
 import { createWordToolset } from "../src/tools/word";
@@ -37,6 +44,33 @@ describe("host detection", () => {
     expect(detectHost("PowerPoint")).toBe("powerpoint");
     expect(detectHost("Outlook")).toBe("unknown");
     expect(detectHost(undefined)).toBe("unknown");
+  });
+});
+
+describe("requirement sets", () => {
+  const tool = (name: string, requires?: { set: string; version: string }) =>
+    defineTool({ name, description: name, parameters: { type: "object" }, kind: "read", requires, parse: () => ({}), execute: async () => null });
+  const tools = [tool("basic"), tool("needs13", { set: "WordApi", version: "1.3" }), tool("needs14", { set: "WordApi", version: "1.4" })];
+
+  it("keeps only the tools whose requirement set the host supports", () => {
+    const upTo13 = (set: string, version: string) => set === "WordApi" && Number(version) <= 1.3;
+    expect(supportedTools(tools, upTo13).map((t) => t.name)).toEqual(["basic", "needs13"]);
+    expect(supportedTools(tools, () => true)).toHaveLength(3);
+  });
+
+  it("treats a failing check as unsupported", () => {
+    const throwing = () => {
+      throw new Error("Office not ready");
+    };
+    expect(supportedTools(tools, throwing).map((t) => t.name)).toEqual(["basic"]);
+  });
+
+  it("filters a host tool set and keeps the rest of it", async () => {
+    const toolset = { hostName: "Word", tools, readSelection: async () => "sel" };
+    const filtered = withSupportedTools(toolset, () => false);
+    expect(filtered.tools.map((t) => t.name)).toEqual(["basic"]);
+    expect(filtered.hostName).toBe("Word");
+    expect(await filtered.readSelection()).toBe("sel");
   });
 });
 

@@ -2,6 +2,15 @@ import type { ToolDefinition } from "../providers/types";
 
 export type ToolKind = "read" | "write";
 
+/** An Office.js requirement set, such as { set: "WordApi", version: "1.3" }. */
+export interface Requirement {
+  set: string;
+  version: string;
+}
+
+/** Answers whether the running Office supports a requirement set (Office.context.requirements). */
+export type RequirementCheck = (set: string, version: string) => boolean;
+
 /** What a write tool will change, shown to the user before it runs. */
 export interface ToolPreview {
   /** Short action label, e.g. "Write values". */
@@ -20,6 +29,8 @@ export interface ToolSpec<A = Record<string, unknown>> {
   /** JSON schema of the arguments object. */
   parameters: Record<string, unknown>;
   kind: ToolKind;
+  /** Requirement set the tool needs; the tool is only offered when the host supports it. */
+  requires?: Requirement;
   /** Validates raw arguments from the model; throws ToolArgumentError when they are unusable. */
   parse: (raw: Record<string, unknown>) => A;
   /** Required for write tools: describes the change for the confirmation card. */
@@ -43,6 +54,18 @@ export function defineTool<A>(spec: ToolSpec<A>): ToolSpec<A> {
     throw new Error(`Write tool ${spec.name} needs a preview for the confirmation card.`);
   }
   return spec;
+}
+
+/** Keeps the tools the host can run; tools without a requirement are always kept. */
+export function supportedTools(tools: AnyToolSpec[], isSupported: RequirementCheck): AnyToolSpec[] {
+  return tools.filter((tool) => {
+    if (!tool.requires) return true;
+    try {
+      return isSupported(tool.requires.set, tool.requires.version);
+    } catch {
+      return false;
+    }
+  });
 }
 
 export function toToolDefinitions(tools: AnyToolSpec[]): ToolDefinition[] {

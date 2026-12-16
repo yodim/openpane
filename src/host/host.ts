@@ -1,9 +1,9 @@
-import type { HostToolset } from "../tools/common";
+import { HostToolset, RequirementCheck, supportedTools } from "../tools/common";
 import { createExcelToolset } from "../tools/excel";
 import { createPowerPointToolset } from "../tools/powerpoint";
 import { createWordToolset } from "../tools/word";
 
-/* global Excel, Word, PowerPoint */
+/* global Excel, Office, Word, PowerPoint */
 
 export type HostKind = "excel" | "word" | "powerpoint" | "unknown";
 
@@ -21,15 +21,40 @@ export function detectHost(host: unknown): HostKind {
   }
 }
 
+/** Asks the running Office whether it supports a requirement set. */
+export function officeRequirementCheck(set: string, version: string): boolean {
+  return Office.context.requirements.isSetSupported(set, version);
+}
+
+/** Drops the tools the running Office cannot run, so a model never calls one that fails mid-task. */
+export function withSupportedTools(
+  toolset: HostToolset,
+  isSupported: RequirementCheck
+): HostToolset {
+  return { ...toolset, tools: supportedTools(toolset.tools, isSupported) };
+}
+
 /** Tool set for the running host. Office.js globals are only touched here and in tools/. */
-export function toolsetForHost(host: HostKind): HostToolset {
+export function toolsetForHost(
+  host: HostKind,
+  isSupported: RequirementCheck = officeRequirementCheck
+): HostToolset {
   switch (host) {
     case "excel":
-      return createExcelToolset((batch) => Excel.run(batch));
+      return withSupportedTools(
+        createExcelToolset((batch) => Excel.run(batch)),
+        isSupported
+      );
     case "word":
-      return createWordToolset((batch) => Word.run(batch));
+      return withSupportedTools(
+        createWordToolset((batch) => Word.run(batch)),
+        isSupported
+      );
     case "powerpoint":
-      return createPowerPointToolset((batch) => PowerPoint.run(batch));
+      return withSupportedTools(
+        createPowerPointToolset((batch) => PowerPoint.run(batch)),
+        isSupported
+      );
     default:
       return { hostName: "Office", tools: [], readSelection: async () => "" };
   }
