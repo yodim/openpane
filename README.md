@@ -13,7 +13,7 @@ hosted provider. You bring the endpoint and the key; OpenPane ships with neither
 
 | Host | Read tools | Write tools |
 |---|---|---|
-| Excel | `get_selection`, `read_range`, `list_sheets` | `write_range`, `set_formula`, `insert_cells`, `delete_cells`, `clear_range`, `format_range`, `create_table`, `sort_range`, `filter_table`, `add_chart`, `add_sheet`, `rename_sheet`, `delete_sheet` |
+| Excel | `get_selection`, `read_range`, `list_sheets` | `write_range`, `set_formula`, `insert_cells`, `delete_cells`, `clear_range`, `format_range`, `create_table`, `sort_range`, `filter_table`, `add_chart`, `add_conditional_format`, `add_sheet`, `rename_sheet`, `delete_sheet` |
 | Word | `get_selection`, `get_document_text`, `get_outline`, `read_paragraphs`, `search_text`, `list_comments` | `replace_selection`, `insert_content`, `replace_paragraphs`, `insert_after_paragraph`, `delete_paragraphs`, `replace_text`, `add_comment`, `set_paragraph_style`, `format_text` |
 | PowerPoint | `get_selected_slide_text`, `list_slides`, `read_slide`, `list_layouts` | `add_slides`, `add_text_box`, `set_shape_text`, `format_shape_text`, `delete_shape`, `delete_slides` |
 

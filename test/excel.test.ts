@@ -22,12 +22,16 @@ describe("Excel tools", () => {
         "sort_range",
         "filter_table",
         "add_chart",
+        "add_conditional_format",
         "add_sheet",
         "rename_sheet",
         "delete_sheet",
       ]
     );
-    for (const tool of tools) expect(tool.requires).toEqual({ set: "ExcelApi", version: "1.2" });
+    for (const tool of tools) {
+      const version = tool.name === "add_conditional_format" ? "1.6" : "1.2";
+      expect(tool.requires).toEqual({ set: "ExcelApi", version });
+    }
   });
 
   it("splits sheet-qualified addresses", () => {
@@ -686,6 +690,137 @@ describe("Excel tools", () => {
     expect(() => add.parse({ address: "A1:B2", type: "radar" })).toThrow(/column, stackedColumn/);
     expect(add.parse({ address: "A1:B2", type: "stackedColumn" }).type).toBe("stackedColumn");
     expect(add.parse({ address: "A1:B2", type: "LINEMARKERS" }).type).toBe("lineMarkers");
+  });
+
+  it("adds colour scales, data bars and highlight rules", async () => {
+    const excel = createFakeExcel();
+    const sheet = excel.sheets[0];
+    const { tools } = createExcelToolset(excel.run);
+    const add = byName(tools, "add_conditional_format");
+
+    const scale = add.parse({ address: "C2:C20", rule: "colorScale" });
+    expect(await add.preview!(scale)).toEqual({
+      action: "Add conditional format",
+      target: "C2:C20",
+      content: "Colour scale #F8696B → #FFEB84 → #63BE7B, lowest to highest",
+    });
+    expect(await add.execute(scale)).toEqual({
+      address: "Sheet1!C2:C20",
+      format: "Colour scale #F8696B → #FFEB84 → #63BE7B, lowest to highest",
+    });
+    expect(sheet.conditionalFormats[0]).toMatchObject({
+      type: "ColorScale",
+      address: "C2:C20",
+      colorScale: {
+        criteria: {
+          minimum: { type: "LowestValue", color: "#F8696B" },
+          midpoint: { type: "Percentile", formula: "50", color: "#FFEB84" },
+          maximum: { type: "HighestValue", color: "#63BE7B" },
+        },
+      },
+    });
+    await call(tools, "add_conditional_format", {
+      address: "D2:D20",
+      rule: "colorScale",
+      colors: ["#ffffff", "#63be7b"],
+    });
+    expect(sheet.conditionalFormats[1].colorScale).toEqual({
+      criteria: {
+        minimum: { type: "LowestValue", color: "#FFFFFF" },
+        maximum: { type: "HighestValue", color: "#63BE7B" },
+      },
+    });
+
+    await call(tools, "add_conditional_format", { address: "E2:E20", rule: "dataBar" });
+    expect(sheet.conditionalFormats[2].dataBar).toEqual({
+      positiveFormat: { fillColor: "#638EC6" },
+    });
+
+    const between = add.parse({
+      address: "C2:C20",
+      rule: "cellValue",
+      operator: "between",
+      value: 10,
+      value2: "=$H$1",
+    });
+    expect((await add.preview!(between)).content).toBe(
+      "Highlight values between 10 and $H$1 (fill #FFC7CE, font #9C0006)"
+    );
+    await add.execute(between);
+    expect(sheet.conditionalFormats[3].cellValue).toEqual({
+      format: { fill: { color: "#FFC7CE" }, font: { color: "#9C0006" } },
+      rule: { formula1: "=10", formula2: "=$H$1", operator: "Between" },
+    });
+    await call(tools, "add_conditional_format", {
+      address: "A2:A20",
+      rule: "cellValue",
+      operator: "equalTo",
+      value: 'Say "hi"',
+      fillColor: "#c6efce",
+    });
+    expect(sheet.conditionalFormats[4].cellValue).toEqual({
+      format: { fill: { color: "#C6EFCE" }, font: {} },
+      rule: { formula1: '="Say ""hi"""', operator: "EqualTo" },
+    });
+
+    await call(tools, "add_conditional_format", {
+      address: "A2:A20",
+      rule: "textContains",
+      text: "late",
+    });
+    expect(sheet.conditionalFormats[5].textComparison).toMatchObject({
+      rule: { operator: "Contains", text: "late" },
+    });
+    await call(tools, "add_conditional_format", {
+      address: "C2:C20",
+      rule: "topBottom",
+      rank: 5,
+      bottom: true,
+      percent: true,
+    });
+    expect(sheet.conditionalFormats[6].topBottom).toMatchObject({
+      rule: { rank: 5, type: "BottomPercent" },
+    });
+    await call(tools, "add_conditional_format", {
+      address: "A2:E20",
+      rule: "formula",
+      formula: "=$C2>100",
+    });
+    expect(sheet.conditionalFormats[7].custom).toMatchObject({ rule: { formula: "=$C2>100" } });
+    await call(tools, "add_conditional_format", { address: "A2:A20", rule: "duplicates" });
+    expect(sheet.conditionalFormats[8].preset).toMatchObject({
+      rule: { criterion: "DuplicateValues" },
+    });
+
+    const replace = add.parse({ address: "A2:A20", rule: "unique", replace: true });
+    expect((await add.preview!(replace)).target).toBe("A2:A20 (replacing its conditional formats)");
+    await add.execute(replace);
+    expect(
+      sheet.conditionalFormats.filter((f) => f.address === "A2:A20").map((f) => f.type)
+    ).toEqual(["PresetCriteria"]);
+    expect(sheet.conditionalFormats.at(-1)!.preset).toMatchObject({
+      rule: { criterion: "UniqueValues" },
+    });
+  });
+
+  it("refuses incomplete conditional format rules", () => {
+    const add = byName(createExcelToolset(createFakeExcel().run).tools, "add_conditional_format");
+    expect(() => add.parse({ address: "A1", rule: "sparkline" })).toThrow(/colorScale, dataBar/);
+    expect(() =>
+      add.parse({ address: "A1", rule: "cellValue", operator: "between", value: 1 })
+    ).toThrow(/needs "value" and "value2"/);
+    expect(() => add.parse({ address: "A1", rule: "cellValue", operator: "greaterThan" })).toThrow(
+      /"value" must be a number, a text or a formula/
+    );
+    expect(() => add.parse({ address: "A1", rule: "colorScale", colors: ["#fff"] })).toThrow(
+      /2 or 3 colours/
+    );
+    expect(() =>
+      add.parse({ address: "A1", rule: "colorScale", colors: ["red", "green"] })
+    ).toThrow(/hex colours/);
+    expect(() => add.parse({ address: "A1", rule: "formula", formula: "$C2>100" })).toThrow(
+      /start with "="/
+    );
   });
 
   it("surfaces Office errors such as a missing sheet", async () => {

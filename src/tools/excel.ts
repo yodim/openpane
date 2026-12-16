@@ -34,6 +34,8 @@ const MAX_TABLE_COLUMNS = 30;
 
 /** Ranges, used ranges, R1C1 formulas, sorting and autofit. */
 const EXCEL_1_2: Requirement = { set: "ExcelApi", version: "1.2" };
+/** Conditional formats. */
+const EXCEL_1_6: Requirement = { set: "ExcelApi", version: "1.6" };
 
 /** Splits "Sheet1!A1:B2" or "'My sheet'!A1" into sheet name and local address. */
 export function splitAddress(address: string): { sheet?: string; range: string } {
@@ -649,6 +651,236 @@ function describeChart(spec: ChartSpec, position: string): string {
 function defaultChartPosition(source: string): string {
   const box = boxOf(source);
   return box ? cellName(box.r0, Math.min(box.c1 + 2, SHEET_COLUMNS - 1)) : "A1";
+}
+
+const CF_RULES = [
+  "colorScale",
+  "dataBar",
+  "cellValue",
+  "textContains",
+  "topBottom",
+  "formula",
+  "duplicates",
+  "unique",
+] as const;
+const CF_OPERATORS = {
+  greaterThan: "GreaterThan",
+  greaterThanOrEqual: "GreaterThanOrEqual",
+  lessThan: "LessThan",
+  lessThanOrEqual: "LessThanOrEqual",
+  equalTo: "EqualTo",
+  notEqualTo: "NotEqualTo",
+  between: "Between",
+  notBetween: "NotBetween",
+} as const;
+type CfOperator = keyof typeof CF_OPERATORS;
+const OPERATOR_WORDS: Record<CfOperator, string> = {
+  greaterThan: "greater than",
+  greaterThanOrEqual: "at least",
+  lessThan: "less than",
+  lessThanOrEqual: "at most",
+  equalTo: "equal to",
+  notEqualTo: "not equal to",
+  between: "between",
+  notBetween: "not between",
+};
+/** Excel's defaults: red to yellow to green, blue bars, light red highlight with dark red text. */
+const DEFAULT_SCALE = ["#F8696B", "#FFEB84", "#63BE7B"];
+const DEFAULT_BAR = "#638EC6";
+const DEFAULT_HIGHLIGHT = { fill: "#FFC7CE", font: "#9C0006" };
+
+type CfRule =
+  | { kind: "colorScale"; colors: string[] }
+  | { kind: "dataBar"; color: string }
+  | { kind: "cellValue"; operator: CfOperator; value: string; value2?: string }
+  | { kind: "textContains"; text: string }
+  | { kind: "topBottom"; rank: number; bottom: boolean; percent: boolean }
+  | { kind: "formula"; formula: string }
+  | { kind: "duplicates" }
+  | { kind: "unique" };
+
+interface CfSpec {
+  address: string;
+  rule: CfRule;
+  /** Highlight for the rules that highlight cells. */
+  fill?: string;
+  font?: string;
+  replace: boolean;
+}
+
+/** A comparison value as an Excel formula: numbers and formulas stay, text is quoted. */
+function criterionFormula(value: unknown, key: string): string {
+  if (typeof value === "number" && Number.isFinite(value)) return `=${value}`;
+  if (typeof value !== "string" || value.trim() === "") {
+    throw new ToolArgumentError(`"${key}" must be a number, a text or a formula.`);
+  }
+  const text = value.trim();
+  if (text.startsWith("=")) return text;
+  if (text !== "" && Number.isFinite(Number(text))) return `=${Number(text)}`;
+  return `="${text.replace(/"/g, '""')}"`;
+}
+
+function parseCfRule(raw: Record<string, unknown>): CfRule {
+  const kind = parseChoice(raw, "rule", CF_RULES);
+  switch (kind) {
+    case "colorScale": {
+      if (!present(raw, "colors")) return { kind, colors: DEFAULT_SCALE };
+      const colors = raw.colors;
+      if (!Array.isArray(colors) || colors.length < 2 || colors.length > 3) {
+        throw new ToolArgumentError('"colors" must list 2 or 3 colours, lowest value first.');
+      }
+      return {
+        kind,
+        colors: colors.map((color) => {
+          if (typeof color !== "string" || !/^#[0-9a-f]{6}$/i.test(color)) {
+            throw new ToolArgumentError('"colors" must be hex colours such as "#63BE7B".');
+          }
+          return color.toUpperCase();
+        }),
+      };
+    }
+    case "dataBar":
+      return { kind, color: present(raw, "color") ? parseColor(raw, "color") : DEFAULT_BAR };
+    case "cellValue": {
+      const operator = parseChoice(raw, "operator", Object.keys(CF_OPERATORS) as CfOperator[]);
+      const twoValues = operator === "between" || operator === "notBetween";
+      if (twoValues && !present(raw, "value2")) {
+        throw new ToolArgumentError(`"${operator}" needs "value" and "value2".`);
+      }
+      return {
+        kind,
+        operator,
+        value: criterionFormula(raw.value, "value"),
+        ...(twoValues ? { value2: criterionFormula(raw.value2, "value2") } : {}),
+      };
+    }
+    case "textContains":
+      return { kind, text: requireString(raw, "text") };
+    case "topBottom":
+      return {
+        kind,
+        rank: present(raw, "rank") ? Math.round(parseNumberIn(raw, "rank", 1, 1000)) : 10,
+        bottom: optionalBoolean(raw, "bottom", false),
+        percent: optionalBoolean(raw, "percent", false),
+      };
+    case "formula": {
+      const formula = requireString(raw, "formula").trim();
+      if (!formula.startsWith("=")) throw new ToolArgumentError('"formula" must start with "=".');
+      return { kind, formula };
+    }
+    default:
+      return { kind };
+  }
+}
+
+const highlights = (rule: CfRule) => rule.kind !== "colorScale" && rule.kind !== "dataBar";
+
+function parseCfSpec(raw: Record<string, unknown>): CfSpec {
+  const rule = parseCfRule(raw);
+  const spec: CfSpec = {
+    address: requireString(raw, "address"),
+    rule,
+    replace: optionalBoolean(raw, "replace", false),
+  };
+  if (highlights(rule)) {
+    const fill = present(raw, "fillColor") ? parseColor(raw, "fillColor") : undefined;
+    const font = present(raw, "fontColor") ? parseColor(raw, "fontColor") : undefined;
+    if (fill || font) {
+      if (fill) spec.fill = fill;
+      if (font) spec.font = font;
+    } else {
+      spec.fill = DEFAULT_HIGHLIGHT.fill;
+      spec.font = DEFAULT_HIGHLIGHT.font;
+    }
+  }
+  return spec;
+}
+
+function describeCf(spec: CfSpec): string {
+  const { rule } = spec;
+  const look = [spec.fill ? `fill ${spec.fill}` : "", spec.font ? `font ${spec.font}` : ""]
+    .filter(Boolean)
+    .join(", ");
+  const shown = (formula: string) => formula.replace(/^=/, "");
+  switch (rule.kind) {
+    case "colorScale":
+      return `Colour scale ${rule.colors.join(" → ")}, lowest to highest`;
+    case "dataBar":
+      return `Data bars ${rule.color}`;
+    case "cellValue":
+      return `Highlight values ${OPERATOR_WORDS[rule.operator]} ${shown(rule.value)}${
+        rule.value2 ? ` and ${shown(rule.value2)}` : ""
+      } (${look})`;
+    case "textContains":
+      return `Highlight cells containing "${rule.text}" (${look})`;
+    case "topBottom":
+      return `Highlight the ${rule.bottom ? "bottom" : "top"} ${rule.rank}${rule.percent ? "%" : ""} (${look})`;
+    case "formula":
+      return `Highlight cells where ${rule.formula} is true (${look})`;
+    case "duplicates":
+      return `Highlight duplicate values (${look})`;
+    case "unique":
+      return `Highlight unique values (${look})`;
+  }
+}
+
+function setHighlight(format: Excel.ConditionalRangeFormat, spec: CfSpec): void {
+  if (spec.fill) format.fill.color = spec.fill;
+  if (spec.font) format.font.color = spec.font;
+}
+
+function addConditionalFormat(range: Excel.Range, spec: CfSpec): void {
+  const formats = range.conditionalFormats;
+  const { rule } = spec;
+  switch (rule.kind) {
+    case "colorScale": {
+      const [low, middle, high] = rule.colors;
+      const format = formats.add("ColorScale");
+      format.colorScale.criteria = {
+        minimum: { type: "LowestValue", color: low },
+        ...(high ? { midpoint: { type: "Percentile", formula: "50", color: middle } } : {}),
+        maximum: { type: "HighestValue", color: high ?? middle },
+      };
+      return;
+    }
+    case "dataBar":
+      formats.add("DataBar").dataBar.positiveFormat.fillColor = rule.color;
+      return;
+    case "cellValue": {
+      const format = formats.add("CellValue").cellValue;
+      setHighlight(format.format, spec);
+      format.rule = {
+        formula1: rule.value,
+        ...(rule.value2 ? { formula2: rule.value2 } : {}),
+        operator: CF_OPERATORS[rule.operator],
+      };
+      return;
+    }
+    case "textContains": {
+      const format = formats.add("ContainsText").textComparison;
+      setHighlight(format.format, spec);
+      format.rule = { operator: "Contains", text: rule.text };
+      return;
+    }
+    case "topBottom": {
+      const format = formats.add("TopBottom").topBottom;
+      setHighlight(format.format, spec);
+      const side = rule.bottom ? "Bottom" : "Top";
+      format.rule = { rank: rule.rank, type: `${side}${rule.percent ? "Percent" : "Items"}` };
+      return;
+    }
+    case "formula": {
+      const format = formats.add("Custom").custom;
+      setHighlight(format.format, spec);
+      format.rule.formula = rule.formula;
+      return;
+    }
+    default: {
+      const format = formats.add("PresetCriteria").preset;
+      setHighlight(format.format, spec);
+      format.rule = { criterion: rule.kind === "duplicates" ? "DuplicateValues" : "UniqueValues" };
+    }
+  }
 }
 
 export function valuesToTsv(values: CellValue[][]): string {
@@ -1487,6 +1719,69 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
       }),
   });
 
+  const addConditionalFormatTool = defineTool<CfSpec>({
+    name: "add_conditional_format",
+    description:
+      'Adds a conditional format to a range: a colour scale, data bars, or a highlight for cells whose value compares to a number or text (cellValue), that contain a text, that rank in the top or bottom n or n%, that are duplicates or unique, or for which a formula is true. A formula is written for the top-left cell, e.g. "=$C2>100" to highlight whole rows. replace removes the range\'s other conditional formats first.',
+    parameters: {
+      type: "object",
+      properties: {
+        address: { type: "string", description: 'A1-style address, e.g. "Sheet1!C2:C50".' },
+        rule: { type: "string", enum: [...CF_RULES] },
+        operator: {
+          type: "string",
+          enum: Object.keys(CF_OPERATORS),
+          description: "For cellValue.",
+        },
+        value: {
+          type: ["number", "string"],
+          description: "For cellValue: a number, text or formula.",
+        },
+        value2: { type: ["number", "string"], description: "For between and notBetween." },
+        text: { type: "string", description: "For textContains." },
+        rank: { type: "number", minimum: 1, description: "For topBottom (default 10)." },
+        bottom: {
+          type: "boolean",
+          description: "For topBottom: the lowest values (default false).",
+        },
+        percent: { type: "boolean", description: "For topBottom: rank is a percentage." },
+        formula: { type: "string", description: 'For formula, e.g. "=$C2>100".' },
+        colors: {
+          type: "array",
+          items: { type: "string" },
+          description:
+            'For colorScale: 2 or 3 "#RRGGBB" colours, lowest value first (default red, yellow, green).',
+        },
+        color: { type: "string", description: 'For dataBar: bar colour "#RRGGBB".' },
+        fillColor: { type: "string", description: 'Highlight fill "#RRGGBB" (default light red).' },
+        fontColor: { type: "string", description: 'Highlight font colour "#RRGGBB".' },
+        replace: {
+          type: "boolean",
+          description: "Remove the range's other conditional formats first.",
+        },
+      },
+      required: ["address", "rule"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    requires: EXCEL_1_6,
+    parse: parseCfSpec,
+    preview: (spec) => ({
+      action: "Add conditional format",
+      target: `${spec.address}${spec.replace ? " (replacing its conditional formats)" : ""}`,
+      content: describeCf(spec),
+    }),
+    execute: (spec) =>
+      run(async (context) => {
+        const range = getRange(context, spec.address);
+        if (spec.replace) range.conditionalFormats.clearAll();
+        addConditionalFormat(range, spec);
+        range.load("address");
+        await context.sync();
+        return { address: range.address, format: describeCf(spec) };
+      }),
+  });
+
   return [
     getSelection,
     readRange,
@@ -1501,6 +1796,7 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
     sortRange,
     filterTable,
     addChart,
+    addConditionalFormatTool,
     addSheet,
     renameSheet,
     deleteSheet,
