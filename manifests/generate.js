@@ -74,6 +74,7 @@ function main() {
 
   const version = options.version || "1.0.0.0";
   if (!/^\d+(\.\d+){0,3}$/.test(version)) usage("--version must look like 1.0.0.0");
+  if (Number(version.split(".")[0]) < 1) usage("--version must be 1.0 or higher (Office rejects lower versions)");
   const id = options.id || stableGuid(target);
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(id)) usage("--id must be a GUID");
 

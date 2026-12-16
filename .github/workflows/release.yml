@@ -1,0 +1,76 @@
+# Publishes the add-in when a GitHub release is published (or on demand):
+# - builds the task pane and deploys it to this repository's GitHub Pages site;
+# - generates the "public" manifest pointing to that site, serves it at <pages URL>/manifest.xml
+#   and attaches it to the release.
+# The Pages URL comes from the repository settings, so forks publish to their own site.
+# Requires Settings > Pages > Source: "GitHub Actions".
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # attach manifest.xml to the release
+      pages: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: lts/*
+          cache: npm
+      - run: npm ci
+
+      - name: Check that the release tag matches package.json
+        if: github.event_name == 'release'
+        run: |
+          version=$(node -p "require('./package.json').version")
+          if [ "${GITHUB_REF_NAME#v}" != "$version" ]; then
+            echo "::error::Release tag $GITHUB_REF_NAME does not match package.json version $version."
+            exit 1
+          fi
+
+      - run: npm test
+      - run: npm run build
+
+      - id: pages
+        uses: actions/configure-pages@v6
+
+      - name: Generate and validate the public manifest
+        env:
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          npm run manifest -- public "$PAGES_URL" --version "$version.0" --out dist/manifest.xml
+          npx office-addin-manifest validate dist/manifest.xml
+
+      - name: Attach the manifest to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$GITHUB_REF_NAME" dist/manifest.xml --clobber
+
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: dist
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - id: deployment
+        uses: actions/deploy-pages@v5
