@@ -35,7 +35,9 @@ function expectToolset(tools: AnyToolSpec[], read: string[], write: string[]) {
     if (tool.kind === "write") expect(tool.preview).toBeTypeOf("function");
   }
   const definitions = toToolDefinitions(tools);
-  expect(definitions.every((d) => d.type === "function" && d.function.parameters.type === "object")).toBe(true);
+  expect(
+    definitions.every((d) => d.type === "function" && d.function.parameters.type === "object")
+  ).toBe(true);
 }
 
 describe("host detection", () => {
@@ -50,8 +52,20 @@ describe("host detection", () => {
 
 describe("requirement sets", () => {
   const tool = (name: string, requires?: { set: string; version: string }) =>
-    defineTool({ name, description: name, parameters: { type: "object" }, kind: "read", requires, parse: () => ({}), execute: async () => null });
-  const tools = [tool("basic"), tool("needs13", { set: "WordApi", version: "1.3" }), tool("needs14", { set: "WordApi", version: "1.4" })];
+    defineTool({
+      name,
+      description: name,
+      parameters: { type: "object" },
+      kind: "read",
+      requires,
+      parse: () => ({}),
+      execute: async () => null,
+    });
+  const tools = [
+    tool("basic"),
+    tool("needs13", { set: "WordApi", version: "1.3" }),
+    tool("needs14", { set: "WordApi", version: "1.4" }),
+  ];
 
   it("keeps only the tools whose requirement set the host supports", () => {
     const upTo13 = (set: string, version: string) => set === "WordApi" && Number(version) <= 1.3;
@@ -89,15 +103,19 @@ describe("requirement sets", () => {
 
 describe("Excel tools", () => {
   it("declares the expected tools", () => {
-    expectToolset(createExcelToolset(createFakeExcel().run).tools, ["get_selection", "read_range", "list_sheets"], [
-      "write_range",
-      "set_formula",
-    ]);
+    expectToolset(
+      createExcelToolset(createFakeExcel().run).tools,
+      ["get_selection", "read_range", "list_sheets"],
+      ["write_range", "set_formula"]
+    );
   });
 
   it("splits sheet-qualified addresses", () => {
     expect(splitAddress("Sheet1!A1:B2")).toEqual({ sheet: "Sheet1", range: "A1:B2" });
-    expect(splitAddress("'My ''data'' sheet'!C3")).toEqual({ sheet: "My 'data' sheet", range: "C3" });
+    expect(splitAddress("'My ''data'' sheet'!C3")).toEqual({
+      sheet: "My 'data' sheet",
+      range: "C3",
+    });
     expect(splitAddress("B4")).toEqual({ range: "B4" });
   });
 
@@ -119,8 +137,14 @@ describe("Excel tools", () => {
         ["Pens", 4],
       ],
     });
-    expect(await call(tools, "read_range", { address: "Data!C3" })).toMatchObject({ address: "Data!C3", values: [[42]] });
-    expect(await call(tools, "read_range", { address: "A2" })).toMatchObject({ address: "Sheet1!A2", values: [["Pens"]] });
+    expect(await call(tools, "read_range", { address: "Data!C3" })).toMatchObject({
+      address: "Data!C3",
+      values: [[42]],
+    });
+    expect(await call(tools, "read_range", { address: "A2" })).toMatchObject({
+      address: "Sheet1!A2",
+      values: [["Pens"]],
+    });
     expect(await call(tools, "list_sheets")).toEqual({
       activeSheet: "Sheet1",
       sheets: [
@@ -128,12 +152,16 @@ describe("Excel tools", () => {
         { name: "Data", visibility: "Visible" },
       ],
     });
-    expect(await readSelection()).toBe("Selected range Sheet1!A1:B2, tab-separated values:\nName\tQty\nPens\t4");
+    expect(await readSelection()).toBe(
+      "Selected range Sheet1!A1:B2, tab-separated values:\nName\tQty\nPens\t4"
+    );
   });
 
   it("caps large reads", async () => {
     const excel = createFakeExcel();
-    const result = (await call(createExcelToolset(excel.run).tools, "read_range", { address: "A1:BZ600" })) as {
+    const result = (await call(createExcelToolset(excel.run).tools, "read_range", {
+      address: "A1:BZ600",
+    })) as {
       values: unknown[][];
       truncated?: boolean;
     };
@@ -146,7 +174,13 @@ describe("Excel tools", () => {
     const excel = createFakeExcel();
     const { tools } = createExcelToolset(excel.run);
     const writeRange = byName(tools, "write_range");
-    const args = writeRange.parse({ address: "Data!B2", values: [["a", 1], ["b", null]] });
+    const args = writeRange.parse({
+      address: "Data!B2",
+      values: [
+        ["a", 1],
+        ["b", null],
+      ],
+    });
     expect(await writeRange.preview!(args)).toEqual({
       action: "Write cell values",
       target: "Data!B2 (starting cell), 2 row(s) × 2 column(s)",
@@ -161,7 +195,9 @@ describe("Excel tools", () => {
 
   it("rejects ragged or empty value arrays", () => {
     const writeRange = byName(createExcelToolset(createFakeExcel().run).tools, "write_range");
-    expect(() => writeRange.parse({ address: "A1", values: [[1, 2], [3]] })).toThrow(ToolArgumentError);
+    expect(() => writeRange.parse({ address: "A1", values: [[1, 2], [3]] })).toThrow(
+      ToolArgumentError
+    );
     expect(() => writeRange.parse({ address: "A1", values: [] })).toThrow(ToolArgumentError);
     expect(() => writeRange.parse({ address: "A1", values: [[{}]] })).toThrow(ToolArgumentError);
   });
@@ -170,16 +206,24 @@ describe("Excel tools", () => {
     const excel = createFakeExcel();
     const { tools } = createExcelToolset(excel.run);
     const setFormula = byName(tools, "set_formula");
-    expect(() => setFormula.parse({ address: "A1", formula: "SUM(B1:B3)" })).toThrow(/start with "="/);
+    expect(() => setFormula.parse({ address: "A1", formula: "SUM(B1:B3)" })).toThrow(
+      /start with "="/
+    );
     const args = setFormula.parse({ address: "Sheet1!D1:D2", formula: "=SUM(B1:C1)" });
-    expect(await setFormula.preview!(args)).toEqual({ action: "Set formula", target: "Sheet1!D1:D2", content: "=SUM(B1:C1)" });
+    expect(await setFormula.preview!(args)).toEqual({
+      action: "Set formula",
+      target: "Sheet1!D1:D2",
+      content: "=SUM(B1:C1)",
+    });
     await setFormula.execute(args);
     expect(excel.sheets[0].getRange("D1:D2").formulas).toEqual([["=SUM(B1:C1)"], ["=SUM(B1:C1)"]]);
   });
 
   it("surfaces Office errors such as a missing sheet", async () => {
     const { tools } = createExcelToolset(createFakeExcel().run);
-    await expect(call(tools, "read_range", { address: "Missing!A1" })).rejects.toThrow(/ItemNotFound/);
+    await expect(call(tools, "read_range", { address: "Missing!A1" })).rejects.toThrow(
+      /ItemNotFound/
+    );
   });
 });
 
@@ -192,7 +236,14 @@ describe("Word tools", () => {
     const { tools } = createWordToolset(word.run);
     expectToolset(
       tools,
-      ["get_selection", "get_document_text", "get_outline", "read_paragraphs", "search_text", "list_comments"],
+      [
+        "get_selection",
+        "get_document_text",
+        "get_outline",
+        "read_paragraphs",
+        "search_text",
+        "list_comments",
+      ],
       [
         "replace_selection",
         "insert_content",
@@ -205,7 +256,10 @@ describe("Word tools", () => {
         "format_text",
       ]
     );
-    expect(byName(tools, "set_paragraph_style").requires).toEqual({ set: "WordApi", version: "1.3" });
+    expect(byName(tools, "set_paragraph_style").requires).toEqual({
+      set: "WordApi",
+      version: "1.3",
+    });
     expect(byName(tools, "format_text").requires).toBeUndefined();
     for (const name of ["list_comments", "add_comment"]) {
       expect(byName(tools, name).requires).toEqual({ set: "WordApi", version: "1.4" });
@@ -213,13 +267,22 @@ describe("Word tools", () => {
     // Find and replace only need WordApi 1.1.
     expect(byName(tools, "search_text").requires).toBeUndefined();
     expect(byName(tools, "replace_text").requires).toBeUndefined();
-    for (const name of ["get_outline", "read_paragraphs", "replace_selection", "insert_content", "delete_paragraphs"]) {
+    for (const name of [
+      "get_outline",
+      "read_paragraphs",
+      "replace_selection",
+      "insert_content",
+      "delete_paragraphs",
+    ]) {
       expect(byName(tools, name).requires).toEqual({ set: "WordApi", version: "1.3" });
     }
   });
 
   it("reads the selection and the document text with a limit", async () => {
-    const word = createFakeWord({ paragraphs: ["First paragraph", "Second one"], selection: "Second" });
+    const word = createFakeWord({
+      paragraphs: ["First paragraph", "Second one"],
+      selection: "Second",
+    });
     const { tools, readSelection } = createWordToolset(word.run);
     expect(await call(tools, "get_selection")).toEqual({ text: "Second" });
     expect(await call(tools, "get_document_text", { maxChars: 5 })).toEqual({
@@ -227,7 +290,10 @@ describe("Word tools", () => {
       totalChars: 26,
       truncated: true,
     });
-    expect(await call(tools, "get_document_text")).toMatchObject({ truncated: false, totalChars: 26 });
+    expect(await call(tools, "get_document_text")).toMatchObject({
+      truncated: false,
+      totalChars: 26,
+    });
     expect(await readSelection()).toBe("Selected text:\nSecond");
   });
 
@@ -279,14 +345,19 @@ describe("Word tools", () => {
       expect(await call(tools, "read_paragraphs", { from: 9 })).toMatchObject({
         paragraphs: [{ n: 9 }, { n: 10, text: "Closing words" }],
       });
-      await expect(call(tools, "read_paragraphs", { from: 11 })).rejects.toThrow(/has 10 paragraphs/);
+      await expect(call(tools, "read_paragraphs", { from: 11 })).rejects.toThrow(
+        /has 10 paragraphs/
+      );
     });
 
     it("shows custom style names and stops at the size limit", async () => {
       const long = "x".repeat(20000);
       const word = createFakeWord({ paragraphs: [long, long, "c"] });
       word.doc.paragraphs()[0].style = "Corporate Body";
-      const result = (await call(createWordToolset(word.run).tools, "read_paragraphs", { from: 1, to: 3 })) as {
+      const result = (await call(createWordToolset(word.run).tools, "read_paragraphs", {
+        from: 1,
+        to: 3,
+      })) as {
         paragraphs: Array<{ style: string }>;
       };
       expect(result).toMatchObject({ truncated: true, next: 2 });
@@ -297,7 +368,11 @@ describe("Word tools", () => {
     it("replaces a range of paragraphs and reports the new count", async () => {
       const word = sample();
       const replace = byName(createWordToolset(word.run).tools, "replace_paragraphs");
-      const args = replace.parse({ from: 2, to: 3, markdown: "## Overview\n\nSales grew **12%**." });
+      const args = replace.parse({
+        from: 2,
+        to: 3,
+        markdown: "## Overview\n\nSales grew **12%**.",
+      });
       expect(await replace.preview!(args)).toEqual({
         action: "Replace paragraphs",
         target: "Paragraphs 2 to 3",
@@ -320,9 +395,9 @@ describe("Word tools", () => {
     it("refuses table cells and missing paragraphs, and validates ranges", async () => {
       const { tools } = createWordToolset(sample().run);
       const replace = byName(tools, "replace_paragraphs");
-      await expect(replace.preview!(replace.parse({ from: 7, to: 8, markdown: "x" }))).rejects.toThrow(
-        /Paragraph 8 is in a table/
-      );
+      await expect(
+        replace.preview!(replace.parse({ from: 7, to: 8, markdown: "x" }))
+      ).rejects.toThrow(/Paragraph 8 is in a table/);
       await expect(call(tools, "delete_paragraphs", { from: 10, to: 12 })).rejects.toThrow(
         /paragraph 12 does not exist/
       );
@@ -341,7 +416,9 @@ describe("Word tools", () => {
       expect((await insert.preview!(insert.parse({ paragraph: 9, markdown: "x" }))).target).toBe(
         "After the table that holds paragraph 9"
       );
-      expect(await call(tools, "insert_after_paragraph", { paragraph: 3, markdown: "More." })).toEqual({
+      expect(
+        await call(tools, "insert_after_paragraph", { paragraph: 3, markdown: "More." })
+      ).toEqual({
         inserted: "after paragraph 3",
         written: { paragraphs: 1, tables: 0 },
         paragraphCount: 11,
@@ -377,7 +454,11 @@ describe("Word tools", () => {
   describe("find and replace", () => {
     it("finds text with paragraph numbers and context", async () => {
       const word = createFakeWord({
-        paragraphs: ["The Acme report.", { table: [["acme", "x"]] }, "Acmeville is not ACME's town."],
+        paragraphs: [
+          "The Acme report.",
+          { table: [["acme", "x"]] },
+          "Acmeville is not ACME's town.",
+        ],
       });
       const { tools } = createWordToolset(word.run);
       expect(await call(tools, "search_text", { text: "acme" })).toEqual({
@@ -389,7 +470,9 @@ describe("Word tools", () => {
           { paragraph: 4, before: "Acmeville is not ", match: "ACME", after: "'s town." },
         ],
       });
-      const whole = (await call(tools, "search_text", { text: "acme", wholeWord: true })) as { count: number };
+      const whole = (await call(tools, "search_text", { text: "acme", wholeWord: true })) as {
+        count: number;
+      };
       expect(whole.count).toBe(3);
       const exact = (await call(tools, "search_text", { text: "Acme", matchCase: true })) as {
         matches: Array<{ paragraph: number }>;
@@ -400,7 +483,10 @@ describe("Word tools", () => {
     it("caps the list of matches and refuses long or multi-line search texts", async () => {
       const word = createFakeWord({ paragraphs: ["a ".repeat(60)] });
       const { tools } = createWordToolset(word.run);
-      expect(await call(tools, "search_text", { text: "a" })).toMatchObject({ count: 60, truncated: true });
+      expect(await call(tools, "search_text", { text: "a" })).toMatchObject({
+        count: 60,
+        truncated: true,
+      });
       const search = byName(tools, "search_text");
       expect(() => search.parse({ text: "x".repeat(256) })).toThrow(/at most 255/);
       expect(() => search.parse({ text: "a\nb" })).toThrow(/one paragraph/);
@@ -469,7 +555,9 @@ describe("Word tools", () => {
       expect(word.doc.edits.untracked).toBe(0);
 
       word.doc.changeTrackingMode = "Off";
-      await expect(call(toolset.tools, "delete_paragraphs", { from: 2 })).rejects.toThrow(/in a table/);
+      await expect(call(toolset.tools, "delete_paragraphs", { from: 2 })).rejects.toThrow(
+        /in a table/
+      );
       expect(word.doc.changeTrackingMode).toBe("Off");
     });
 
@@ -491,7 +579,9 @@ describe("Word tools", () => {
 
   describe("comments", () => {
     it("adds a comment on an occurrence of a text or on a paragraph", async () => {
-      const word = createFakeWord({ paragraphs: ["Revenue rose.", "Revenue fell, then revenue rose."] });
+      const word = createFakeWord({
+        paragraphs: ["Revenue rose.", "Revenue fell, then revenue rose."],
+      });
       const { tools } = createWordToolset(word.run);
       const add = byName(tools, "add_comment");
       const onText = add.parse({ text: "Source?", find: "revenue", occurrence: 2 });
@@ -513,11 +603,15 @@ describe("Word tools", () => {
       const add = byName(createWordToolset(word.run).tools, "add_comment");
       expect(() => add.parse({ text: "x" })).toThrow(/either "find"/);
       expect(() => add.parse({ text: "x", find: "a", paragraph: 1 })).toThrow(/either "find"/);
-      await expect(add.preview!(add.parse({ text: "x", find: "once", occurrence: 2 }))).rejects.toThrow(
-        /appears 1 time; there is no occurrence 2/
+      await expect(
+        add.preview!(add.parse({ text: "x", find: "once", occurrence: 2 }))
+      ).rejects.toThrow(/appears 1 time; there is no occurrence 2/);
+      await expect(add.preview!(add.parse({ text: "x", find: "never" }))).rejects.toThrow(
+        /does not appear/
       );
-      await expect(add.preview!(add.parse({ text: "x", find: "never" }))).rejects.toThrow(/does not appear/);
-      await expect(add.preview!(add.parse({ text: "x", paragraph: 5 }))).rejects.toThrow(/has 1 paragraph/);
+      await expect(add.preview!(add.parse({ text: "x", paragraph: 5 }))).rejects.toThrow(
+        /has 1 paragraph/
+      );
     });
 
     it("lists comments with the commented text and replies", async () => {
@@ -554,7 +648,9 @@ describe("Word tools", () => {
         content: "heading2",
         note: "Text: Intro\nBody",
       });
-      expect(await call(tools, "set_paragraph_style", { from: 1, to: 2, style: "heading2" })).toEqual({
+      expect(
+        await call(tools, "set_paragraph_style", { from: 1, to: 2, style: "heading2" })
+      ).toEqual({
         styled: "Paragraphs 1 to 2",
         style: "Heading2",
       });
@@ -566,9 +662,9 @@ describe("Word tools", () => {
         "Normal: ",
       ]);
       expect(word.doc.paragraphs()[2].style).toBe("Corporate Table Text");
-      await expect(call(tools, "set_paragraph_style", { from: 9, style: "Normal" })).rejects.toThrow(
-        /does not exist/
-      );
+      await expect(
+        call(tools, "set_paragraph_style", { from: 9, style: "Normal" })
+      ).rejects.toThrow(/does not exist/);
     });
 
     it("formats every occurrence of a text, or only one", async () => {
@@ -600,7 +696,13 @@ describe("Word tools", () => {
       word.doc.paragraphs()[1].format(0, 3, { highlightColor: "#FFFF00" });
       const { tools } = createWordToolset(word.run);
       expect(
-        await call(tools, "format_text", { from: 2, to: 3, underline: true, strikethrough: true, highlight: "none" })
+        await call(tools, "format_text", {
+          from: 2,
+          to: 3,
+          underline: true,
+          strikethrough: true,
+          highlight: "none",
+        })
       ).toEqual({
         formatted: 'Paragraphs 2 to 3: "Two Three"',
         format: "underlined, struck through, no highlight",
@@ -612,7 +714,10 @@ describe("Word tools", () => {
     });
 
     it("validates the target and the formats", () => {
-      const format = byName(createWordToolset(createFakeWord({ paragraphs: ["a"] }).run).tools, "format_text");
+      const format = byName(
+        createWordToolset(createFakeWord({ paragraphs: ["a"] }).run).tools,
+        "format_text"
+      );
       expect(() => format.parse({ bold: true })).toThrow(/either "find"/);
       expect(() => format.parse({ find: "a", from: 1, bold: true })).toThrow(/either "find"/);
       expect(() => format.parse({ find: "a" })).toThrow(/at least one format/);
@@ -647,9 +752,15 @@ describe("Word tools", () => {
     });
 
     it("inserts inline text at the cursor and deletes the selection for empty Markdown", async () => {
-      const word = createFakeWord({ paragraphs: ["Hello world"], selection: { cursorIn: 0, offset: 5 } });
+      const word = createFakeWord({
+        paragraphs: ["Hello world"],
+        selection: { cursorIn: 0, offset: 5 },
+      });
       const { tools } = createWordToolset(word.run);
-      const preview = await byName(tools, "replace_selection").preview!({ markdown: ",", blocks: parseMarkdown(",") });
+      const preview = await byName(tools, "replace_selection").preview!({
+        markdown: ",",
+        blocks: parseMarkdown(","),
+      });
       expect(preview).toMatchObject({ target: "Cursor position (nothing selected)" });
       expect(preview.current).toBeUndefined();
       await call(tools, "replace_selection", { markdown: "," });
@@ -672,7 +783,10 @@ describe("Word tools", () => {
         content: "## New\n\n- a\n- b",
         current: "Old one\nOld two",
       });
-      expect(await replace.execute(args)).toEqual({ replaced: "2 paragraphs", written: { paragraphs: 3, tables: 0 } });
+      expect(await replace.execute(args)).toEqual({
+        replaced: "2 paragraphs",
+        written: { paragraphs: 3, tables: 0 },
+      });
       expect(word.describe()).toEqual([
         "Normal: Intro",
         "Heading 2: New",
@@ -690,7 +804,12 @@ describe("Word tools", () => {
         "The empty paragraph with the cursor"
       );
       await call(tools, "replace_selection", { markdown: "# A\n\nB" });
-      expect(word.describe()).toEqual(["Normal: Title", "Heading 1: A", "Normal: B", "Normal: End"]);
+      expect(word.describe()).toEqual([
+        "Normal: Title",
+        "Heading 1: A",
+        "Normal: B",
+        "Normal: End",
+      ]);
 
       word.select({ cursorIn: 0, offset: 2 });
       expect((await replace.preview!(replace.parse({ markdown: "- x\n- y" }))).target).toBe(
@@ -703,7 +822,9 @@ describe("Word tools", () => {
     it("refuses block content inside a table", async () => {
       const word = createFakeWord({ paragraphs: [{ table: [["a", "b"]] }], selection: "a" });
       const { tools } = createWordToolset(word.run);
-      await expect(call(tools, "replace_selection", { markdown: "- x\n- y" })).rejects.toThrow(/in a table/);
+      await expect(call(tools, "replace_selection", { markdown: "- x\n- y" })).rejects.toThrow(
+        /in a table/
+      );
       await call(tools, "replace_selection", { markdown: "**z**" });
       expect(word.texts()).toEqual(["z", "b", ""]);
     });
@@ -717,7 +838,10 @@ describe("Word tools", () => {
         markdown: "# Title\n\nSome **bold** text.\n\n> Quoted\n\n```\nx = 1\n```",
         location: "end",
       });
-      expect(result).toEqual({ inserted: "End of the document", written: { paragraphs: 4, tables: 0 } });
+      expect(result).toEqual({
+        inserted: "End of the document",
+        written: { paragraphs: 4, tables: 0 },
+      });
       expect(word.describe()).toEqual([
         "Normal: A",
         "Heading 1: Title",
@@ -725,13 +849,23 @@ describe("Word tools", () => {
         "Quote: Quoted",
         "No Spacing: x = 1",
       ]);
-      expect(runsOf(word, 2)).toEqual([{ text: "Some " }, { text: "bold", bold: true }, { text: " text." }]);
+      expect(runsOf(word, 2)).toEqual([
+        { text: "Some " },
+        { text: "bold", bold: true },
+        { text: " text." },
+      ]);
       expect(runsOf(word, 4)).toEqual([{ text: "x = 1", name: "Consolas" }]);
     });
 
     it("sets the style of every new paragraph instead of copying the one before", async () => {
-      const word = createFakeWord({ paragraphs: [{ text: "Heading", style: "Heading1" }], selection: "Heading" });
-      await call(createWordToolset(word.run).tools, "insert_content", { markdown: "Body text", location: "afterSelection" });
+      const word = createFakeWord({
+        paragraphs: [{ text: "Heading", style: "Heading1" }],
+        selection: "Heading",
+      });
+      await call(createWordToolset(word.run).tools, "insert_content", {
+        markdown: "Body text",
+        location: "afterSelection",
+      });
       expect(word.describe()).toEqual(["Heading 1: Heading", "Normal: Body text"]);
     });
 
@@ -742,7 +876,10 @@ describe("Word tools", () => {
       });
       const { tools } = createWordToolset(word.run);
       await call(tools, "insert_content", { markdown: "Plain", location: "afterSelection" });
-      await call(tools, "insert_content", { markdown: "1. one\n2. two", location: "afterSelection" });
+      await call(tools, "insert_content", {
+        markdown: "1. one\n2. two",
+        location: "afterSelection",
+      });
       expect(word.describe()).toEqual([
         "List Paragraph [list 7.0]: item",
         "List Paragraph [list 8.0]: one",
@@ -765,11 +902,20 @@ describe("Word tools", () => {
         .paragraphs()
         .slice(1)
         .map((p) => `${p.listItemOrNullObject.listString} ${p.text} (${p.level})`);
-      expect(markers).toEqual(["3. three (0)", "4. four (0)", "• sub (1)", "• sub 2 (1)", "5. five (0)"]);
+      expect(markers).toEqual([
+        "3. three (0)",
+        "4. four (0)",
+        "• sub (1)",
+        "• sub 2 (1)",
+        "5. five (0)",
+      ]);
     });
 
     it("writes tables with a header row and keeps consecutive tables apart", async () => {
-      const word = createFakeWord({ paragraphs: [{ text: "Results", style: "Heading2" }], selection: "Results" });
+      const word = createFakeWord({
+        paragraphs: [{ text: "Results", style: "Heading2" }],
+        selection: "Results",
+      });
       await call(createWordToolset(word.run).tools, "insert_content", {
         markdown: "| Name | Qty |\n|---|---|\n| Pens | 4 |\n\n| Other |\n|---|\n| x |\n\nAfter",
         location: "afterSelection",
@@ -783,7 +929,12 @@ describe("Word tools", () => {
         "Normal: ", // Word keeps a paragraph after a table that ends the document
       ]);
       // Cells do not keep the heading style of the paragraph the table follows.
-      expect(word.doc.paragraphs().filter((p) => p.table).every((p) => p.styleBuiltIn === "Normal")).toBe(true);
+      expect(
+        word.doc
+          .paragraphs()
+          .filter((p) => p.table)
+          .every((p) => p.styleBuiltIn === "Normal")
+      ).toBe(true);
     });
 
     it("puts a table after a list before a paragraph that the next block reuses", async () => {
@@ -802,7 +953,10 @@ describe("Word tools", () => {
     });
 
     it("inserts at the start, and after a table when the selection is in one", async () => {
-      const word = createFakeWord({ paragraphs: [{ table: [["cell"]] }, "Last"], selection: "cell" });
+      const word = createFakeWord({
+        paragraphs: [{ table: [["cell"]] }, "Last"],
+        selection: "cell",
+      });
       const { tools } = createWordToolset(word.run);
       await call(tools, "insert_content", { markdown: "| h |\n|---|\n| v |", location: "start" });
       await call(tools, "insert_content", { markdown: "Below", location: "afterSelection" });
@@ -815,11 +969,16 @@ describe("Word tools", () => {
     });
 
     it("validates its arguments and previews the location", async () => {
-      const insert = byName(createWordToolset(createFakeWord({ paragraphs: [] }).run).tools, "insert_content");
+      const insert = byName(
+        createWordToolset(createFakeWord({ paragraphs: [] }).run).tools,
+        "insert_content"
+      );
       expect(() => insert.parse({ markdown: "x", location: "middle" })).toThrow(ToolArgumentError);
       expect(() => insert.parse({ markdown: "  ", location: "end" })).toThrow(ToolArgumentError);
       expect(() => insert.parse({ markdown: "---", location: "end" })).toThrow(/no content/);
-      expect(await insert.preview!(insert.parse({ markdown: "x", location: "afterSelection" }))).toEqual({
+      expect(
+        await insert.preview!(insert.parse({ markdown: "x", location: "afterSelection" }))
+      ).toEqual({
         action: "Insert content",
         target: "After the paragraph with the selection",
         content: "x",
@@ -829,14 +988,28 @@ describe("Word tools", () => {
 });
 
 describe("PowerPoint tools", () => {
-  it("declares the expected tools", () => {
-    expectToolset(createPowerPointToolset(createFakePowerPoint().run).tools, ["get_selected_slide_text", "list_slides"], [
-      "add_text_box",
-      "add_slide_with_text",
-    ]);
+  const supports =
+    (...versions: string[]) =>
+    (set: string, version: string) =>
+      set === "PowerPointApi" && versions.includes(version);
+
+  it("declares the expected tools and their API sets", () => {
+    const { tools } = createPowerPointToolset(createFakePowerPoint().run);
+    expectToolset(
+      tools,
+      ["get_selected_slide_text", "list_slides", "read_slide"],
+      ["add_text_box", "add_slide_with_text", "set_shape_text", "delete_shape", "delete_slides"]
+    );
+    expect(byName(tools, "get_selected_slide_text").requires).toEqual({
+      set: "PowerPointApi",
+      version: "1.5",
+    });
+    for (const tool of tools.filter((t) => t.name !== "get_selected_slide_text")) {
+      expect(tool.requires).toEqual({ set: "PowerPointApi", version: "1.4" });
+    }
   });
 
-  it("reads the selected slide text and lists slides, skipping shapes without text", async () => {
+  it("reads the selected slide text and lists slides with their layout", async () => {
     const ppt = createFakePowerPoint();
     const { tools, readSelection } = createPowerPointToolset(ppt.run);
     expect(await call(tools, "get_selected_slide_text")).toEqual({
@@ -853,37 +1026,177 @@ describe("PowerPoint tools", () => {
     expect(await call(tools, "list_slides")).toEqual({
       count: 2,
       slides: [
-        { slideIndex: 1, text: "Quarterly review" },
-        { slideIndex: 2, text: "Agenda | Revenue Costs" },
+        { slideIndex: 1, layout: "Title Slide", text: "Quarterly review" },
+        { slideIndex: 2, layout: "Title and Content", text: "Agenda | Revenue Costs" },
       ],
     });
     expect(await readSelection()).toBe("Slide 2 text:\nAgenda\nRevenue\nCosts");
   });
 
-  it("adds a text box to an existing slide and refuses a missing one", async () => {
+  it("reads every shape of a slide with its role, position and text", async () => {
+    const ppt = createFakePowerPoint();
+    const { tools } = createPowerPointToolset(ppt.run);
+    const [title, picture] = ppt.slides[0].shapeItems;
+    expect(await call(tools, "read_slide", { slideIndex: 1 })).toEqual({
+      slideIndex: 1,
+      layout: "Title Slide",
+      shapes: [
+        {
+          id: title.id,
+          name: "Title 1",
+          type: "Placeholder",
+          left: 120,
+          top: 140,
+          width: 720,
+          height: 120,
+          text: "Quarterly review",
+          role: "title",
+        },
+        {
+          id: "pic",
+          name: "Picture 2",
+          type: "Image",
+          left: 600,
+          top: 300,
+          width: 200,
+          height: 150,
+        },
+      ],
+    });
+    expect(picture.id).toBe("pic");
+    const typed = createPowerPointToolset(ppt.run, supports("1.8")).tools;
+    const slide2 = (await call(typed, "read_slide", { slideIndex: 2 })) as {
+      shapes: Array<Record<string, unknown>>;
+    };
+    expect(slide2.shapes.map((s) => [s.name, s.placeholder, s.role])).toEqual([
+      ["Title 1", "Title", "title"],
+      ["Content 2", "Body", "body"],
+    ]);
+    await expect(call(tools, "read_slide", { slideIndex: 3 })).rejects.toThrow(
+      /no slide 3; the presentation has 2 slides/
+    );
+  });
+
+  it("replaces a shape's text with bullets and bold, and shows the current text", async () => {
+    const ppt = createFakePowerPoint();
+    const { tools } = createPowerPointToolset(ppt.run);
+    const body = ppt.slides[1].shapeItems[1];
+    const set = byName(tools, "set_shape_text");
+    const args = set.parse({
+      slideIndex: 2,
+      shapeId: body.id,
+      text: "Intro line\n- **Growth** up\n  - in EMEA\n1. First",
+    });
+    expect(await set.preview!(args)).toEqual({
+      action: "Replace shape text",
+      target: 'Slide 2, shape "Content 2"',
+      content: "Intro line\n- **Growth** up\n  - in EMEA\n1. First",
+      current: "Revenue\nCosts",
+    });
+    expect(await set.execute(args)).toEqual({ replaced: 'Slide 2, shape "Content 2"' });
+    const frame = ppt.frame(1, "Content 2");
+    // Without PowerPointApi 1.10, sub-bullets stay at the top level.
+    expect(frame.describe()).toEqual([
+      "-0 Intro line",
+      "•0 Growth up",
+      "•0 in EMEA",
+      "-0 1. First",
+    ]);
+    expect(frame.formatted("bold")).toEqual(["Growth"]);
+  });
+
+  it("sets sub-bullet levels from the level PowerPoint reports for top-level text", async () => {
+    const ppt = createFakePowerPoint({ baseLevel: 1 });
+    const { tools } = createPowerPointToolset(ppt.run, supports("1.10"));
+    const body = ppt.slides[1].shapeItems[1];
+    await call(tools, "set_shape_text", {
+      slideIndex: 2,
+      shapeId: body.id,
+      text: "- a\n  - b\n    - c\n- d",
+    });
+    expect(ppt.frame(1, "Content 2").describe()).toEqual(["•1 a", "•2 b", "•3 c", "•1 d"]);
+  });
+
+  it("refuses unknown shapes and shapes without text", async () => {
+    const { tools } = createPowerPointToolset(createFakePowerPoint().run);
+    const set = byName(tools, "set_shape_text");
+    await expect(
+      set.preview!(set.parse({ slideIndex: 1, shapeId: "nope", text: "x" }))
+    ).rejects.toThrow(/no shape with id "nope". Call read_slide/);
+    await expect(
+      set.preview!(set.parse({ slideIndex: 1, shapeId: "pic", text: "x" }))
+    ).rejects.toThrow(/cannot hold text/);
+  });
+
+  it("deletes a shape and slides after showing what goes", async () => {
+    const ppt = createFakePowerPoint();
+    const { tools } = createPowerPointToolset(ppt.run);
+    const removeShape = byName(tools, "delete_shape");
+    expect(
+      await removeShape.preview!(removeShape.parse({ slideIndex: 1, shapeId: "pic" }))
+    ).toEqual({
+      action: "Delete shape",
+      target: 'Slide 1, shape "Picture 2"',
+      content: "",
+      current: "(Image, no text)",
+    });
+    await removeShape.execute(removeShape.parse({ slideIndex: 1, shapeId: "pic" }));
+    expect(ppt.slides[0].shapeItems.map((s) => s.name)).toEqual(["Title 1"]);
+
+    const removeSlides = byName(tools, "delete_slides");
+    expect(await removeSlides.preview!(removeSlides.parse({ from: 1, to: 2 }))).toEqual({
+      action: "Delete slides",
+      target: "Slides 1 to 2",
+      content: "",
+      current: "Slide 1: Quarterly review\nSlide 2: Agenda | Revenue Costs",
+    });
+    expect(await call(tools, "delete_slides", { from: 2 })).toEqual({
+      deleted: "1 slide",
+      slideCount: 1,
+    });
+    expect(ppt.slides.map((s) => s.id)).toEqual(["s1"]);
+    await expect(call(tools, "delete_slides", { from: 1, to: 3 })).rejects.toThrow(/no slide 3/);
+    expect(() => removeSlides.parse({ from: 2, to: 1 })).toThrow(ToolArgumentError);
+  });
+
+  it("adds a slide at the end with a title and a body", async () => {
+    const ppt = createFakePowerPoint();
+    const { tools } = createPowerPointToolset(ppt.run);
+    expect(
+      await call(tools, "add_slide_with_text", { title: "Next steps", body: "Hire\nShip" })
+    ).toEqual({
+      added: true,
+      slideIndex: 3,
+    });
+    const texts = ppt.slides[2].shapeItems
+      .filter((s) => s.type === "TextBox")
+      .map((s) => s.textFrame.text);
+    expect(texts).toEqual(["Next steps", "Hire\nShip"]);
+  });
+
+  it("adds a text box with bullets to an existing slide and refuses a missing one", async () => {
     const ppt = createFakePowerPoint();
     const { tools } = createPowerPointToolset(ppt.run);
     const addTextBox = byName(tools, "add_text_box");
-    expect(await addTextBox.preview!({ slideIndex: 1, text: "Note" })).toEqual({
+    expect(await addTextBox.preview!(addTextBox.parse({ slideIndex: 1, text: "Note" }))).toEqual({
       action: "Add text box",
       target: "Slide 1",
       content: "Note",
     });
-    await call(tools, "add_text_box", { slideIndex: 1, text: "Note" });
-    expect(ppt.slides[0].shapeItems.at(-1)?.textFrame.textRange.text).toBe("Note");
-    await expect(call(tools, "add_text_box", { slideIndex: 9, text: "x" })).rejects.toThrow(/no slide 9/);
+    const result = (await call(tools, "add_text_box", {
+      slideIndex: 1,
+      text: "Key points\n- one\n- *two*",
+    })) as {
+      shapeId: string;
+    };
+    const box = ppt.slides[0].shapeItems.at(-1)!;
+    expect(result).toEqual({ added: true, slideIndex: 1, shapeId: box.id });
+    expect(box.textFrame.describe()).toEqual(["-0 Key points", "•0 one", "•0 two"]);
+    expect(box.textFrame.formatted("italic")).toEqual(["two"]);
+    await expect(call(tools, "add_text_box", { slideIndex: 9, text: "x" })).rejects.toThrow(
+      /no slide 9/
+    );
     expect(() => addTextBox.parse({ slideIndex: 0, text: "x" })).toThrow(ToolArgumentError);
-  });
-
-  it("adds a slide with a title and body at the end", async () => {
-    const ppt = createFakePowerPoint();
-    const { tools } = createPowerPointToolset(ppt.run);
-    expect(await call(tools, "add_slide_with_text", { title: "Next steps", body: "Ship it" })).toEqual({
-      added: true,
-      slideIndex: 3,
-    });
-    const shapes = ppt.slides[2].shapeItems;
-    expect(shapes.map((s) => s.textFrame.textRange.text)).toEqual(["Next steps", "Ship it"]);
-    expect(shapes[0].textFrame.textRange.font).toEqual({ size: 32, bold: true });
+    expect(() => addTextBox.parse({ slideIndex: 1, text: "  " })).toThrow(ToolArgumentError);
   });
 });

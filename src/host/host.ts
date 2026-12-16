@@ -65,7 +65,7 @@ export function toolsetForHost(
       );
     case "powerpoint":
       return withSupportedTools(
-        createPowerPointToolset((batch) => PowerPoint.run(batch)),
+        createPowerPointToolset((batch) => PowerPoint.run(batch), isSupported),
         isSupported
       );
     default:
