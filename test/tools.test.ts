@@ -13,7 +13,8 @@ import { createPowerPointToolset } from "../src/tools/powerpoint";
 import { createWordToolset } from "../src/tools/word";
 import { createFakeExcel } from "./fakes/excel";
 import { createFakePowerPoint } from "./fakes/powerpoint";
-import { createFakeWord } from "./fakes/word";
+import { FakeWord, createFakeWord } from "./fakes/word";
+import { parseMarkdown } from "../src/tools/markdown";
 
 function byName(tools: AnyToolSpec[], name: string): AnyToolSpec {
   const tool = tools.find((t) => t.name === name);
@@ -171,12 +172,16 @@ describe("Excel tools", () => {
 });
 
 describe("Word tools", () => {
-  it("declares the expected tools", () => {
-    const word = createFakeWord({ paragraphs: [], selection: "" });
-    expectToolset(createWordToolset(word.run).tools, ["get_selection", "get_document_text"], [
-      "replace_selection",
-      "insert_paragraph",
-    ]);
+  const runsOf = (word: FakeWord, index: number) =>
+    word.doc.paragraphs()[index].runs.map(({ text, ...format }) => ({ text, ...format }));
+
+  it("declares the expected tools and the API set of the writing ones", () => {
+    const word = createFakeWord({ paragraphs: [] });
+    const { tools } = createWordToolset(word.run);
+    expectToolset(tools, ["get_selection", "get_document_text"], ["replace_selection", "insert_content"]);
+    for (const name of ["replace_selection", "insert_content"]) {
+      expect(byName(tools, name).requires).toEqual({ set: "WordApi", version: "1.3" });
+    }
   });
 
   it("reads the selection and the document text with a limit", async () => {
@@ -192,30 +197,209 @@ describe("Word tools", () => {
     expect(await readSelection()).toBe("Selected text:\nSecond");
   });
 
-  it("previews and replaces the selection", async () => {
-    const word = createFakeWord({ paragraphs: ["Hello world"], selection: "world" });
-    const replace = byName(createWordToolset(word.run).tools, "replace_selection");
-    const args = replace.parse({ text: "there" });
-    expect(await replace.preview!(args)).toEqual({
-      action: "Replace selection",
-      target: "Current selection",
-      content: "there",
-      note: "Replaces: world",
+  describe("replace_selection", () => {
+    it("replaces selected words in place, with inline formatting", async () => {
+      const word = createFakeWord({ paragraphs: ["Hello world, bye"], selection: "world" });
+      word.doc.paragraphs()[0].format(6, 11, { italic: true });
+      const replace = byName(createWordToolset(word.run).tools, "replace_selection");
+      const args = replace.parse({ markdown: "**dear** [friend](https://example.com)" });
+      expect(await replace.preview!(args)).toEqual({
+        action: "Replace selection",
+        target: "Current selection",
+        content: "**dear** [friend](https://example.com)",
+        current: "world",
+      });
+      await replace.execute(args);
+      expect(word.texts()).toEqual(["Hello dear friend, bye"]);
+      // The new words keep the italic of the replaced text and add their own formatting.
+      expect(runsOf(word, 0)).toEqual([
+        { text: "Hello " },
+        { text: "dear", italic: true, bold: true },
+        { text: " ", italic: true },
+        { text: "friend", italic: true, hyperlink: "https://example.com" },
+        { text: ", bye" },
+      ]);
     });
-    await replace.execute(args);
-    expect(word.state.paragraphs).toEqual(["Hello there"]);
+
+    it("inserts inline text at the cursor and deletes the selection for empty Markdown", async () => {
+      const word = createFakeWord({ paragraphs: ["Hello world"], selection: { cursorIn: 0, offset: 5 } });
+      const { tools } = createWordToolset(word.run);
+      const preview = await byName(tools, "replace_selection").preview!({ markdown: ",", blocks: parseMarkdown(",") });
+      expect(preview).toMatchObject({ target: "Cursor position (nothing selected)" });
+      expect(preview.current).toBeUndefined();
+      await call(tools, "replace_selection", { markdown: "," });
+      expect(word.texts()).toEqual(["Hello, world"]);
+      word.select("world");
+      await call(tools, "replace_selection", { markdown: "" });
+      expect(word.texts()).toEqual(["Hello, "]);
+    });
+
+    it("replaces the paragraphs the selection touches with block content", async () => {
+      const word = createFakeWord({
+        paragraphs: ["Intro", "Old one", "Old two", "Outro"],
+        selection: { paragraphs: [1, 2] },
+      });
+      const replace = byName(createWordToolset(word.run).tools, "replace_selection");
+      const args = replace.parse({ markdown: "## New\n\n- a\n- b" });
+      expect(await replace.preview!(args)).toEqual({
+        action: "Replace selection",
+        target: "The 2 paragraphs the selection touches",
+        content: "## New\n\n- a\n- b",
+        current: "Old one\nOld two",
+      });
+      expect(await replace.execute(args)).toEqual({ replaced: "2 paragraphs", written: { paragraphs: 3, tables: 0 } });
+      expect(word.describe()).toEqual([
+        "Normal: Intro",
+        "Heading 2: New",
+        "List Paragraph [list 1.0]: a",
+        "List Paragraph [list 1.0]: b",
+        "Normal: Outro",
+      ]);
+    });
+
+    it("fills an empty paragraph at the cursor, or writes after a paragraph with text", async () => {
+      const word = createFakeWord({ paragraphs: ["Title", "", "End"], selection: { cursorIn: 1 } });
+      const { tools } = createWordToolset(word.run);
+      const replace = byName(tools, "replace_selection");
+      expect((await replace.preview!(replace.parse({ markdown: "# A\n\nB" }))).target).toBe(
+        "The empty paragraph with the cursor"
+      );
+      await call(tools, "replace_selection", { markdown: "# A\n\nB" });
+      expect(word.describe()).toEqual(["Normal: Title", "Heading 1: A", "Normal: B", "Normal: End"]);
+
+      word.select({ cursorIn: 0, offset: 2 });
+      expect((await replace.preview!(replace.parse({ markdown: "- x\n- y" }))).target).toBe(
+        "After the paragraph with the cursor"
+      );
+      await call(tools, "replace_selection", { markdown: "- x\n- y" });
+      expect(word.texts()).toEqual(["Title", "x", "y", "A", "B", "End"]);
+    });
+
+    it("refuses block content inside a table", async () => {
+      const word = createFakeWord({ paragraphs: [{ table: [["a", "b"]] }], selection: "a" });
+      const { tools } = createWordToolset(word.run);
+      await expect(call(tools, "replace_selection", { markdown: "- x\n- y" })).rejects.toThrow(/in a table/);
+      await call(tools, "replace_selection", { markdown: "**z**" });
+      expect(word.texts()).toEqual(["z", "b", ""]);
+    });
   });
 
-  it("inserts paragraphs at start, end and after the selection", async () => {
-    const word = createFakeWord({ paragraphs: ["A", "B"], selection: "A" });
-    const { tools } = createWordToolset(word.run);
-    await call(tools, "insert_paragraph", { text: "end", location: "end" });
-    await call(tools, "insert_paragraph", { text: "start", location: "start" });
-    await call(tools, "insert_paragraph", { text: "afterA", location: "afterSelection" });
-    expect(word.state.paragraphs).toEqual(["start", "A", "afterA", "B", "end"]);
-    expect(() => byName(tools, "insert_paragraph").parse({ text: "x", location: "middle" })).toThrow(ToolArgumentError);
-    const preview = await byName(tools, "insert_paragraph").preview!({ text: "x", location: "afterSelection" });
-    expect(preview.target).toBe("After the current selection");
+  describe("insert_content", () => {
+    it("writes headings, paragraphs, quotes and code with Word styles", async () => {
+      const word = createFakeWord({ paragraphs: ["A"], selection: "A" });
+      const { tools } = createWordToolset(word.run);
+      const result = await call(tools, "insert_content", {
+        markdown: "# Title\n\nSome **bold** text.\n\n> Quoted\n\n```\nx = 1\n```",
+        location: "end",
+      });
+      expect(result).toEqual({ inserted: "End of the document", written: { paragraphs: 4, tables: 0 } });
+      expect(word.describe()).toEqual([
+        "Normal: A",
+        "Heading 1: Title",
+        "Normal: Some bold text.",
+        "Quote: Quoted",
+        "No Spacing: x = 1",
+      ]);
+      expect(runsOf(word, 2)).toEqual([{ text: "Some " }, { text: "bold", bold: true }, { text: " text." }]);
+      expect(runsOf(word, 4)).toEqual([{ text: "x = 1", name: "Consolas" }]);
+    });
+
+    it("sets the style of every new paragraph instead of copying the one before", async () => {
+      const word = createFakeWord({ paragraphs: [{ text: "Heading", style: "Heading1" }], selection: "Heading" });
+      await call(createWordToolset(word.run).tools, "insert_content", { markdown: "Body text", location: "afterSelection" });
+      expect(word.describe()).toEqual(["Heading 1: Heading", "Normal: Body text"]);
+    });
+
+    it("does not add new content to a list it follows", async () => {
+      const word = createFakeWord({
+        paragraphs: [{ text: "item", style: "ListParagraph", list: { id: 7 } }, "After"],
+        selection: "item",
+      });
+      const { tools } = createWordToolset(word.run);
+      await call(tools, "insert_content", { markdown: "Plain", location: "afterSelection" });
+      await call(tools, "insert_content", { markdown: "1. one\n2. two", location: "afterSelection" });
+      expect(word.describe()).toEqual([
+        "List Paragraph [list 7.0]: item",
+        "List Paragraph [list 8.0]: one",
+        "List Paragraph [list 8.0]: two",
+        "Normal: Plain",
+        "Normal: After",
+      ]);
+    });
+
+    it("builds nested lists with bullet and numbering per level", async () => {
+      const word = createFakeWord({ paragraphs: ["A"] });
+      await call(createWordToolset(word.run).tools, "insert_content", {
+        markdown: "3. three\n4. four\n   - sub\n   - sub 2\n5. five",
+        location: "end",
+      });
+      const list = word.doc.lists.get(1)!;
+      expect(list.levels).toEqual({ 0: "number:Arabic:0.", 1: "bullet:Hollow" });
+      expect(list.starts).toEqual({ 0: 3 });
+      const markers = word.doc
+        .paragraphs()
+        .slice(1)
+        .map((p) => `${p.listItemOrNullObject.listString} ${p.text} (${p.level})`);
+      expect(markers).toEqual(["3. three (0)", "4. four (0)", "• sub (1)", "• sub 2 (1)", "5. five (0)"]);
+    });
+
+    it("writes tables with a header row and keeps consecutive tables apart", async () => {
+      const word = createFakeWord({ paragraphs: [{ text: "Results", style: "Heading2" }], selection: "Results" });
+      await call(createWordToolset(word.run).tools, "insert_content", {
+        markdown: "| Name | Qty |\n|---|---|\n| Pens | 4 |\n\n| Other |\n|---|\n| x |\n\nAfter",
+        location: "afterSelection",
+      });
+      expect(word.describe()).toEqual([
+        "Heading 2: Results",
+        "table(TableGrid, header 1, bold): Name | Qty / Pens | 4",
+        "Normal: ",
+        "table(TableGrid, header 1, bold): Other / x",
+        "Normal: After",
+        "Normal: ", // Word keeps a paragraph after a table that ends the document
+      ]);
+      // Cells do not keep the heading style of the paragraph the table follows.
+      expect(word.doc.paragraphs().filter((p) => p.table).every((p) => p.styleBuiltIn === "Normal")).toBe(true);
+    });
+
+    it("puts a table after a list before a paragraph that the next block reuses", async () => {
+      const word = createFakeWord({ paragraphs: ["A", "Z"], selection: "A" });
+      await call(createWordToolset(word.run).tools, "insert_content", {
+        markdown: "- item\n\n| x |\n|---|\n| 1 |\n\nAfter the table",
+        location: "afterSelection",
+      });
+      expect(word.describe()).toEqual([
+        "Normal: A",
+        "List Paragraph [list 1.0]: item",
+        "table(TableGrid, header 1, bold): x / 1",
+        "Normal: After the table",
+        "Normal: Z",
+      ]);
+    });
+
+    it("inserts at the start, and after a table when the selection is in one", async () => {
+      const word = createFakeWord({ paragraphs: [{ table: [["cell"]] }, "Last"], selection: "cell" });
+      const { tools } = createWordToolset(word.run);
+      await call(tools, "insert_content", { markdown: "| h |\n|---|\n| v |", location: "start" });
+      await call(tools, "insert_content", { markdown: "Below", location: "afterSelection" });
+      expect(word.describe()).toEqual([
+        "table(TableGrid, header 1, bold): h / v",
+        "table(Other, header 0): cell",
+        "Normal: Below",
+        "Normal: Last",
+      ]);
+    });
+
+    it("validates its arguments and previews the location", async () => {
+      const insert = byName(createWordToolset(createFakeWord({ paragraphs: [] }).run).tools, "insert_content");
+      expect(() => insert.parse({ markdown: "x", location: "middle" })).toThrow(ToolArgumentError);
+      expect(() => insert.parse({ markdown: "  ", location: "end" })).toThrow(ToolArgumentError);
+      expect(() => insert.parse({ markdown: "---", location: "end" })).toThrow(/no content/);
+      expect(await insert.preview!(insert.parse({ markdown: "x", location: "afterSelection" }))).toEqual({
+        action: "Insert content",
+        target: "After the paragraph with the selection",
+        content: "x",
+      });
+    });
   });
 });
 

@@ -1,54 +1,608 @@
-/** Thin fake of the Word objects used by src/tools/word.ts. */
-export function createFakeWord(initial: { paragraphs: string[]; selection: string }) {
-  const state = { paragraphs: [...initial.paragraphs], selection: initial.selection };
-  const operations: string[] = [];
+/**
+ * Fake of the Word objects used by src/tools/word*.ts: a small document model with paragraphs,
+ * runs, lists and tables. Behaviour it copies from Word on purpose, because the tools rely on it:
+ * - a paragraph inserted before or after another takes its style and list membership;
+ * - text inserted next to a run takes that run's formatting;
+ * - body.paragraphs lists table cell paragraphs too, in reading order;
+ * - a table at the end of the body is followed by an empty paragraph.
+ * load() is a no-op and properties are live, so sync() only counts calls.
+ */
 
-  const selectionRange = () => ({
-    get text() {
-      return state.selection;
-    },
+export interface RunFormat {
+  bold?: boolean;
+  italic?: boolean;
+  strikeThrough?: boolean;
+  underline?: string;
+  name?: string;
+  color?: string;
+  highlightColor?: string | null;
+  hyperlink?: string;
+}
+
+export interface FakeRun extends RunFormat {
+  text: string;
+}
+
+type Node = FakeParagraph | FakeTable;
+
+const STYLE_NAMES: Record<string, string> = {
+  Normal: "Normal",
+  Heading1: "Heading 1",
+  Heading2: "Heading 2",
+  Heading3: "Heading 3",
+  Heading4: "Heading 4",
+  Heading5: "Heading 5",
+  Heading6: "Heading 6",
+  Title: "Title",
+  Subtitle: "Subtitle",
+  Quote: "Quote",
+  NoSpacing: "No Spacing",
+  ListParagraph: "List Paragraph",
+};
+
+export class FakeDocument {
+  nodes: Node[] = [];
+  lists = new Map<number, FakeList>();
+  nextListId = 1;
+  syncs = 0;
+  selection!: FakeRange;
+
+  /** Paragraphs in reading order, table cells included. */
+  paragraphs(): FakeParagraph[] {
+    return this.nodes.flatMap((node) => (node instanceof FakeTable ? node.cells.flat() : [node]));
+  }
+
+  /** Index in `nodes` of a top-level paragraph or table. */
+  nodeIndex(node: Node): number {
+    const index = this.nodes.indexOf(node);
+    if (index === -1) throw new Error("GeneralException: the object is no longer in the document.");
+    return index;
+  }
+
+  insertNode(node: Node, index: number): void {
+    this.nodes.splice(index, 0, node);
+    if (node instanceof FakeTable && index === this.nodes.length - 1) {
+      this.nodes.push(new FakeParagraph(this));
+    }
+  }
+}
+
+export class FakeParagraph {
+  runs: FakeRun[] = [];
+  builtIn = "Normal";
+  customStyle: string | undefined;
+  listId: number | undefined;
+  level = 0;
+  table: FakeTable | undefined;
+
+  constructor(
+    readonly doc: FakeDocument,
+    text = ""
+  ) {
+    if (text !== "") this.runs.push({ text });
+  }
+
+  load() {
+    return this;
+  }
+
+  get text(): string {
+    return this.runs.map((run) => run.text).join("");
+  }
+
+  get styleBuiltIn(): string {
+    return this.customStyle === undefined ? this.builtIn : "Other";
+  }
+
+  set styleBuiltIn(style: string) {
+    this.builtIn = style;
+    this.customStyle = undefined;
+  }
+
+  get style(): string {
+    return this.customStyle ?? STYLE_NAMES[this.builtIn] ?? this.builtIn;
+  }
+
+  set style(name: string) {
+    this.customStyle = name;
+  }
+
+  get isListItem(): boolean {
+    return this.listId !== undefined;
+  }
+
+  get tableNestingLevel(): number {
+    return this.table ? 1 : 0;
+  }
+
+  get listItem() {
+    if (this.listId === undefined) throw new Error("ItemNotFound: the paragraph is not a list item.");
+    return this.listItemOrNullObject;
+  }
+
+  get listItemOrNullObject() {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const paragraph = this;
+    return {
+      isNullObject: paragraph.listId === undefined,
+      load() {
+        return this;
+      },
+      get level() {
+        return paragraph.level;
+      },
+      set level(value: number) {
+        paragraph.level = value;
+      },
+      get listString() {
+        const list = paragraph.listId === undefined ? undefined : paragraph.doc.lists.get(paragraph.listId);
+        return list ? list.marker(paragraph) : "";
+      },
+    };
+  }
+
+  get parentTable(): FakeTable {
+    if (!this.table) throw new Error("ItemNotFound: the paragraph is not in a table.");
+    return this.table;
+  }
+
+  get parentTableOrNullObject() {
+    return this.table ?? { isNullObject: true };
+  }
+
+  get font() {
+    return this.getRange().font;
+  }
+
+  /** Copies the paragraph properties that Word carries over to a new paragraph. */
+  private sibling(text: string): FakeParagraph {
+    const paragraph = new FakeParagraph(this.doc, text);
+    paragraph.builtIn = this.builtIn;
+    paragraph.customStyle = this.customStyle;
+    paragraph.listId = this.listId;
+    paragraph.level = this.level;
+    return paragraph;
+  }
+
+  insertParagraph(text: string, location: "Before" | "After"): FakeParagraph {
+    if (this.table) throw new Error("Not supported by the fake: paragraphs in table cells.");
+    const paragraph = this.sibling(text);
+    const index = this.doc.nodeIndex(this);
+    this.doc.insertNode(paragraph, location === "After" ? index + 1 : index);
+    return paragraph;
+  }
+
+  insertText(text: string, location: "Start" | "End" | "Replace"): FakeRange {
+    if (location === "Replace") {
+      this.runs = [];
+      return this.getRange().insertText(text, "Start");
+    }
+    const at = location === "Start" ? 0 : this.text.length;
+    const end = this.insertAt(at, text);
+    return new FakeRange(this, at, this, end);
+  }
+
+  insertTable(rows: number, columns: number, location: "Before" | "After", values: string[][]) {
+    const table = new FakeTable(this.doc, rows, columns, values, this.builtIn);
+    const index = this.doc.nodeIndex(this);
+    this.doc.insertNode(table, location === "After" ? index + 1 : index);
+    return table;
+  }
+
+  startNewList(): FakeList {
+    if (this.listId !== undefined) {
+      throw new Error("InvalidArgument: the paragraph is already a list item.");
+    }
+    const list = new FakeList(this.doc, this.doc.nextListId++);
+    this.doc.lists.set(list.id, list);
+    this.listId = list.id;
+    this.level = 0;
+    return list;
+  }
+
+  detachFromList(): void {
+    this.listId = undefined;
+    this.level = 0;
+  }
+
+  delete(): void {
+    this.doc.nodes.splice(this.doc.nodeIndex(this), 1);
+  }
+
+  getRange(_location?: string): FakeRange {
+    return new FakeRange(this, 0, this, this.text.length);
+  }
+
+  /**
+   * Inserts text at an offset with the formatting of the character before it (or after it, when
+   * replacing text); returns the end offset.
+   */
+  insertAt(offset: number, text: string, inherit: "before" | "after" = "before"): number {
+    if (text === "") return offset;
+    const index = this.splitAt(offset);
+    const neighbour =
+      inherit === "after"
+        ? (this.runs[index] ?? this.runs[index - 1])
+        : (this.runs[index - 1] ?? this.runs[index]);
+    this.runs.splice(index, 0, { ...(neighbour ?? {}), text });
+    return offset + text.length;
+  }
+
+  removeText(start: number, end: number): void {
+    const from = this.splitAt(start);
+    const to = this.splitAt(end);
+    this.runs.splice(from, to - from);
+  }
+
+  format(start: number, end: number, format: RunFormat): void {
+    const from = this.splitAt(start);
+    const to = this.splitAt(end);
+    for (const run of this.runs.slice(from, to)) Object.assign(run, format);
+  }
+
+  /** Splits runs so that one starts at `offset`; returns its index. */
+  private splitAt(offset: number): number {
+    let position = 0;
+    for (let i = 0; i < this.runs.length; i += 1) {
+      const run = this.runs[i];
+      if (offset === position) return i;
+      if (offset < position + run.text.length) {
+        const cut = offset - position;
+        this.runs.splice(i, 1, { ...run, text: run.text.slice(0, cut) }, { ...run, text: run.text.slice(cut) });
+        return i + 1;
+      }
+      position += run.text.length;
+    }
+    return this.runs.length;
+  }
+}
+
+/** A range inside one paragraph, or across whole paragraphs from `start` to `end`. */
+export class FakeRange {
+  constructor(
+    readonly start: FakeParagraph,
+    readonly startOffset: number,
+    readonly end: FakeParagraph,
+    readonly endOffset: number
+  ) {}
+
+  load() {
+    return this;
+  }
+
+  private get doc() {
+    return this.start.doc;
+  }
+
+  private covered(): FakeParagraph[] {
+    const all = this.doc.paragraphs();
+    return all.slice(all.indexOf(this.start), all.indexOf(this.end) + 1);
+  }
+
+  private segments(): Array<{ paragraph: FakeParagraph; from: number; to: number }> {
+    return this.covered().map((paragraph) => ({
+      paragraph,
+      from: paragraph === this.start ? this.startOffset : 0,
+      to: paragraph === this.end ? this.endOffset : paragraph.text.length,
+    }));
+  }
+
+  get text(): string {
+    return this.segments()
+      .map(({ paragraph, from, to }) => paragraph.text.slice(from, to))
+      .join("\r");
+  }
+
+  get isEmpty(): boolean {
+    return this.start === this.end && this.startOffset === this.endOffset;
+  }
+
+  get paragraphs() {
+    return collection(this.covered());
+  }
+
+  insertText(text: string, location: "Replace" | "Start" | "End" | "Before" | "After"): FakeRange {
+    if (location === "Replace") {
+      if (this.start !== this.end) throw new Error("Not supported by the fake: replacing across paragraphs.");
+      // The new text takes the formatting of the first replaced character.
+      const end = this.start.insertAt(this.startOffset, text, this.isEmpty ? "before" : "after");
+      this.start.removeText(end, end + (this.endOffset - this.startOffset));
+      return new FakeRange(this.start, this.startOffset, this.start, end);
+    }
+    const [paragraph, offset] =
+      location === "Start" || location === "Before" ? [this.start, this.startOffset] : [this.end, this.endOffset];
+    const end = paragraph.insertAt(offset, text);
+    return new FakeRange(paragraph, offset, paragraph, end);
+  }
+
+  get font(): RunFormat {
+    const apply = (format: RunFormat) => {
+      for (const { paragraph, from, to } of this.segments()) paragraph.format(from, to, format);
+    };
+    const first = this.start.runs[0] ?? {};
+    return {
+      get bold() {
+        return first.bold;
+      },
+      set bold(value) {
+        apply({ bold: value });
+      },
+      set italic(value: boolean | undefined) {
+        apply({ italic: value });
+      },
+      set strikeThrough(value: boolean | undefined) {
+        apply({ strikeThrough: value });
+      },
+      set underline(value: string | undefined) {
+        apply({ underline: value });
+      },
+      set name(value: string | undefined) {
+        apply({ name: value });
+      },
+      set color(value: string | undefined) {
+        apply({ color: value });
+      },
+      set highlightColor(value: string | null | undefined) {
+        apply({ highlightColor: value });
+      },
+    } as RunFormat;
+  }
+
+  set hyperlink(url: string) {
+    for (const { paragraph, from, to } of this.segments()) paragraph.format(from, to, { hyperlink: url });
+  }
+
+  set styleBuiltIn(style: string) {
+    for (const paragraph of this.covered()) paragraph.styleBuiltIn = style;
+  }
+
+  delete(): void {
+    if (this.start !== this.end) throw new Error("Not supported by the fake: deleting across paragraphs.");
+    this.start.removeText(this.startOffset, this.endOffset);
+  }
+}
+
+export class FakeTable {
+  cells: FakeParagraph[][];
+  styleBuiltIn = "Other";
+  headerRowCount = 0;
+  headerBold = false;
+
+  constructor(
+    readonly doc: FakeDocument,
+    rows: number,
+    columns: number,
+    values: string[][],
+    inheritedStyle: string
+  ) {
+    if (values.length !== rows || values.some((row) => row.length !== columns)) {
+      throw new Error("InvalidArgument: values do not match the table size.");
+    }
+    this.cells = values.map((row) =>
+      row.map((value) => {
+        const cell = new FakeParagraph(doc, value);
+        cell.builtIn = inheritedStyle;
+        cell.table = this;
+        return cell;
+      })
+    );
+  }
+
+  load() {
+    return this;
+  }
+
+  get values(): string[][] {
+    return this.cells.map((row) => row.map((cell) => cell.text));
+  }
+
+  get rows() {
+    // eslint-disable-next-line @typescript-eslint/no-this-alias
+    const table = this;
+    return {
+      getFirst: () => ({
+        font: {
+          set bold(value: boolean) {
+            table.headerBold = value;
+          },
+        },
+      }),
+    };
+  }
+
+  getRange(_location?: string): FakeRange {
+    const all = this.cells.flat();
+    const last = all[all.length - 1];
+    return new FakeRange(all[0], 0, last, last.text.length);
+  }
+
+  insertParagraph(text: string, location: "Before" | "After"): FakeParagraph {
+    const paragraph = new FakeParagraph(this.doc, text);
+    const index = this.doc.nodeIndex(this);
+    this.doc.insertNode(paragraph, location === "After" ? index + 1 : index);
+    return paragraph;
+  }
+}
+
+export class FakeList {
+  levels: Record<number, string> = {};
+  starts: Record<number, number> = {};
+
+  constructor(
+    readonly doc: FakeDocument,
+    readonly id: number
+  ) {}
+
+  load() {
+    return this;
+  }
+
+  items(): FakeParagraph[] {
+    return this.doc.paragraphs().filter((paragraph) => paragraph.listId === this.id);
+  }
+
+  insertParagraph(text: string, location: "Start" | "End" | "Before" | "After"): FakeParagraph {
+    const items = this.items();
+    const reference = location === "Start" || location === "Before" ? items[0] : items[items.length - 1];
+    const paragraph = new FakeParagraph(this.doc, text);
+    if (location === "Start" || location === "End") {
+      paragraph.builtIn = reference.builtIn;
+      paragraph.listId = this.id;
+      paragraph.level = reference.level;
+    }
+    const index = this.doc.nodeIndex(reference);
+    this.doc.insertNode(paragraph, location === "Start" || location === "Before" ? index : index + 1);
+    return paragraph;
+  }
+
+  setLevelBullet(level: number, bullet: string): void {
+    this.levels[level] = `bullet:${bullet}`;
+  }
+
+  setLevelNumbering(level: number, numbering: string, format: Array<string | number>): void {
+    this.levels[level] = `number:${numbering}:${format.join("")}`;
+  }
+
+  setLevelStartingNumber(level: number, start: number): void {
+    this.starts[level] = start;
+  }
+
+  /** The bullet or number Word shows in front of an item. */
+  marker(paragraph: FakeParagraph): string {
+    const type = this.levels[paragraph.level] ?? "bullet:Solid";
+    if (type.startsWith("bullet")) return "•";
+    let count = 0;
+    for (const item of this.items()) {
+      if (item.level < paragraph.level) count = 0;
+      else if (item.level === paragraph.level) count += 1;
+      if (item === paragraph) break;
+    }
+    return `${(this.starts[paragraph.level] ?? 1) + count - 1}.`;
+  }
+}
+
+function collection<T>(items: T[]) {
+  return {
+    items,
     load() {
       return this;
     },
-    insertText(text: string, location: string) {
-      operations.push(`insertText:${location}:${text}`);
-      if (location === "Replace") {
-        const at = state.paragraphs.findIndex((p) => p.includes(state.selection) && state.selection !== "");
-        if (at !== -1) state.paragraphs[at] = state.paragraphs[at].replace(state.selection, text);
-        state.selection = text;
-      }
-      return { text, load() {} };
+    getFirst: () => items[0],
+    getLast: () => items[items.length - 1],
+  };
+}
+
+export type ParagraphInit =
+  | string
+  | { text: string; style?: string; list?: { id: number; level?: number } }
+  | { table: string[][] };
+
+export type SelectionInit =
+  | string
+  | { paragraphs: [number, number] }
+  | { cursorIn: number; offset?: number };
+
+/**
+ * Builds a fake document. `selection` is a piece of text (the first paragraph that contains it),
+ * whole paragraphs by index in body.paragraphs, or a cursor inside a paragraph.
+ */
+export function createFakeWord(initial: { paragraphs: ParagraphInit[]; selection?: SelectionInit }) {
+  const doc = new FakeDocument();
+  for (const init of initial.paragraphs) {
+    if (typeof init === "object" && "table" in init) {
+      const columns = init.table[0].length;
+      doc.nodes.push(new FakeTable(doc, init.table.length, columns, init.table, "Normal"));
+      continue;
+    }
+    const spec = typeof init === "string" ? { text: init } : init;
+    const paragraph = new FakeParagraph(doc, spec.text);
+    if (spec.style) paragraph.builtIn = spec.style;
+    if (spec.list) {
+      if (!doc.lists.has(spec.list.id)) doc.lists.set(spec.list.id, new FakeList(doc, spec.list.id));
+      doc.nextListId = Math.max(doc.nextListId, spec.list.id + 1);
+      paragraph.listId = spec.list.id;
+      paragraph.level = spec.list.level ?? 0;
+    }
+    doc.nodes.push(paragraph);
+  }
+  if (doc.nodes.length === 0 || doc.nodes[doc.nodes.length - 1] instanceof FakeTable) {
+    doc.nodes.push(new FakeParagraph(doc));
+  }
+
+  const select = (selection: SelectionInit = "") => {
+    const all = doc.paragraphs();
+    if (typeof selection === "string") {
+      const paragraph = all.find((p) => p.text.includes(selection)) ?? all[0];
+      const at = Math.max(paragraph.text.indexOf(selection), 0);
+      doc.selection = new FakeRange(paragraph, at, paragraph, at + selection.length);
+    } else if ("paragraphs" in selection) {
+      const [from, to] = selection.paragraphs;
+      doc.selection = new FakeRange(all[from], 0, all[to], all[to].text.length);
+    } else {
+      const paragraph = all[selection.cursorIn];
+      const offset = selection.offset ?? paragraph.text.length;
+      doc.selection = new FakeRange(paragraph, offset, paragraph, offset);
+    }
+  };
+  select(initial.selection);
+
+  const body = {
+    load() {
+      return this;
     },
-    insertParagraph(text: string, location: string) {
-      operations.push(`selection.insertParagraph:${location}:${text}`);
-      const at = state.paragraphs.findIndex((p) => p.includes(state.selection));
-      state.paragraphs.splice(at === -1 ? state.paragraphs.length : at + 1, 0, text);
+    get text() {
+      return doc
+        .paragraphs()
+        .map((p) => p.text)
+        .join("\r");
     },
-  });
+    get paragraphs() {
+      return collection(doc.paragraphs());
+    },
+    insertParagraph(text: string, location: "Start" | "End"): FakeParagraph {
+      const all = doc.paragraphs();
+      const reference = location === "Start" ? all[0] : all[all.length - 1];
+      return reference.table
+        ? reference.table.insertParagraph(text, location === "Start" ? "Before" : "After")
+        : reference.insertParagraph(text, location === "Start" ? "Before" : "After");
+    },
+    insertTable(rows: number, columns: number, location: "Start" | "End", values: string[][]) {
+      const table = new FakeTable(doc, rows, columns, values, "Normal");
+      doc.insertNode(table, location === "Start" ? 0 : doc.nodes.length);
+      return table;
+    },
+  };
 
   const context = {
     document: {
-      body: {
-        get text() {
-          return state.paragraphs.join("\r");
-        },
-        load() {
-          return this;
-        },
-        insertParagraph(text: string, location: string) {
-          operations.push(`body.insertParagraph:${location}:${text}`);
-          if (location === "Start") state.paragraphs.unshift(text);
-          else state.paragraphs.push(text);
-        },
-      },
-      getSelection: selectionRange,
+      body,
+      getSelection: () => doc.selection,
     },
-    async sync() {},
+    async sync() {
+      doc.syncs += 1;
+    },
   };
 
   return {
-    state,
-    operations,
-    run: <T>(batch: (ctx: Word.RequestContext) => Promise<T>) => batch(context as unknown as Word.RequestContext),
+    doc,
+    select,
+    run: <T>(batch: (ctx: Word.RequestContext) => Promise<T>) =>
+      batch(context as unknown as Word.RequestContext),
+    /** Text of every paragraph in body order, table cells included. */
+    texts: () => doc.paragraphs().map((p) => p.text),
+    /**
+     * One line per paragraph or table: style, list id and level when in a list, then the text.
+     * Tables show their rows joined with " / " and cells with " | ".
+     */
+    describe: () =>
+      doc.nodes.map((node) =>
+        node instanceof FakeTable
+          ? `table(${node.styleBuiltIn}, header ${node.headerRowCount}${node.headerBold ? ", bold" : ""}): ${node.values
+              .map((row) => row.join(" | "))
+              .join(" / ")}`
+          : `${node.style}${node.listId === undefined ? "" : ` [list ${node.listId}.${node.level}]`}: ${node.text}`
+      ),
   };
 }
+
+export type FakeWord = ReturnType<typeof createFakeWord>;

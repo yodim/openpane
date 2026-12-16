@@ -49,10 +49,20 @@ export function ConfirmationCard({ previews, onAccept, onReject }: ConfirmationC
             <div className={styles.label}>Where</div>
             <Text>{preview.target}</Text>
           </div>
-          <div>
-            <div className={styles.label}>New content</div>
-            <pre className={styles.content}>{preview.content}</pre>
-          </div>
+          {preview.current !== undefined ? (
+            <div>
+              <div className={styles.label}>
+                {preview.content === "" ? "Removed content" : "Current content"}
+              </div>
+              <pre className={styles.content}>{preview.current}</pre>
+            </div>
+          ) : null}
+          {preview.content !== "" || preview.current === undefined ? (
+            <div>
+              <div className={styles.label}>New content</div>
+              <pre className={styles.content}>{preview.content}</pre>
+            </div>
+          ) : null}
           {preview.note ? <Text size={200}>{preview.note}</Text> : null}
         </div>
       ))}

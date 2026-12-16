@@ -17,9 +17,11 @@ export interface ToolPreview {
   action: string;
   /** Where the change happens, e.g. "Sheet1!A1:B3" or "End of document". */
   target: string;
-  /** The new content, as plain text. */
+  /** The new content, as plain text. Empty when the change only removes content. */
   content: string;
-  /** Optional note, e.g. the current content that will be replaced. */
+  /** The content that will be replaced or removed, when there is some. */
+  current?: string;
+  /** Optional note, such as how many places a change touches. */
   note?: string;
 }
 
