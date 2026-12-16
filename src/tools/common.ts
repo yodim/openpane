@@ -141,7 +141,10 @@ export function truncate(text: string, maxChars: number): { text: string; trunca
 }
 
 /** Shortens text for display in a confirmation card. */
-export function clip(text: string, maxChars = 2000): string {
+/** Previews show the whole change; this cap only guards the card against huge writes. */
+const PREVIEW_MAX_CHARS = 50000;
+
+export function clip(text: string, maxChars = PREVIEW_MAX_CHARS): string {
   return text.length <= maxChars
     ? text
     : `${text.slice(0, maxChars)}\n… (${text.length - maxChars} more characters)`;

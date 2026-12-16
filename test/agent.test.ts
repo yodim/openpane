@@ -200,18 +200,28 @@ describe("runAgent", () => {
     expect(readExecute).toHaveBeenCalledTimes(1);
   });
 
-  it("manual mode: one approval covers the later changes of the same request", async () => {
+  it("manual mode: asks again for the changes of every later reply", async () => {
     const { provider } = setup([
       toolCallReply([{ id: "w1", name: "write_cell", args: { address: "A1", text: "one" } }]),
-      toolCallReply([{ id: "w2", name: "write_cell", args: { address: "A2", text: "two" } }]),
+      toolCallReply([
+        { id: "r1", name: "read_range", args: { address: "A1" } },
+        { id: "w2", name: "write_cell", args: { address: "A2", text: "two" } },
+      ]),
+      toolCallReply([{ id: "r2", name: "read_range", args: { address: "A2" } }]),
       toolCallReply([{ id: "w3", name: "write_cell", args: { address: "A3", text: "three" } }]),
       textReply("Done."),
     ]);
     const { tools, writeExecute } = makeTools();
-    const confirm = vi.fn(async (_requests: ConfirmationRequest[]) => true);
+    const seen: string[][] = [];
+    const confirm = vi.fn(async (requests: ConfirmationRequest[]) => {
+      seen.push(requests.map((request) => request.call.id));
+      // Nothing from the reply under review has been written yet.
+      expect(writeExecute).toHaveBeenCalledTimes(seen.length - 1);
+      return true;
+    });
     await runAgent(history, { provider, model: "m", tools, useTools: true, confirm });
 
-    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(seen).toEqual([["w1"], ["w2"], ["w3"]]);
     expect(writeExecute).toHaveBeenCalledTimes(3);
   });
 
@@ -381,6 +391,17 @@ describe("prompt", () => {
     );
     expect(buildUserContent("Summarise", "  ")).toBe("Summarise");
     expect(buildUserContent("Summarise", null)).toBe("Summarise");
+  });
+
+  it("tells the model how its changes are approved", () => {
+    const manual = buildSystemPrompt("Word", true, [], "manual");
+    expect(manual).toContain("accepts or rejects them before anything is written");
+    expect(manual).toContain("Make all the changes of a task in one reply");
+    expect(buildSystemPrompt("Word", true)).toBe(manual);
+    const auto = buildSystemPrompt("Word", true, [], "auto");
+    expect(auto).toContain("applied as soon as you make them");
+    expect(auto).not.toContain("accepts or rejects");
+    expect(buildSystemPrompt("Word", false, [], "manual")).not.toContain("accepts or rejects");
   });
 
   it("adds guidance for the tools that are offered, and only those", () => {

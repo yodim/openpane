@@ -5,8 +5,8 @@ endpoint: a self-hosted gateway such as LiteLLM, a local server such as Ollama o
 hosted provider. You bring the endpoint and the key; OpenPane ships with neither.
 
 - Streaming chat with a Stop button, a model picker filled from `GET {baseUrl}/models`, and a "Use selection" toggle.
-- The model can read and change the open file through tools. Two approval modes, chosen under the message box:
-  - **Manual** (default): the first changes of a request are shown together in a card, and nothing is written until you accept. After that, the rest of that request goes ahead without asking again.
+- The model can read and change the open file through tools. Two approval modes, chosen with the **Manual** and **Auto-accept** buttons under the message box (hover over them for a reminder):
+  - **Manual** (default): the changes of each model reply are shown together in a card, in full, and nothing is written until you accept them. Every reply with changes asks again; rejecting refuses only that reply's changes.
   - **Auto-accept**: changes are applied without asking. Use Undo in Office to revert them.
 - In Word, **Track OpenPane's changes** records each change OpenPane makes as a tracked change, which you accept or reject in the Review tab. Your own Track Changes setting stays as it is. With auto-accept, it lets you review everything afterwards. Needs WordApi 1.4.
 - No backend: the task pane calls your endpoint directly. No telemetry.

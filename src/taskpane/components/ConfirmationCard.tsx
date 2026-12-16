@@ -10,7 +10,7 @@ const useStyles = makeStyles({
     margin: 0,
     whiteSpace: "pre-wrap",
     overflowWrap: "anywhere",
-    maxHeight: "200px",
+    maxHeight: "320px",
     overflowY: "auto",
     fontFamily: tokens.fontFamilyMonospace,
     fontSize: tokens.fontSizeBase200,
@@ -28,8 +28,8 @@ export interface ConfirmationCardProps {
 }
 
 /**
- * Shows the changes the model proposes, what and where, and waits for one decision. Accepting also
- * approves the changes that follow in the same request (manual approval mode).
+ * Shows the changes of one model reply, what and where, and waits for one decision (manual
+ * approval mode). Nothing is written before it.
  */
 export function ConfirmationCard({ previews, onAccept, onReject }: ConfirmationCardProps) {
   const styles = useStyles();

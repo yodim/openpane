@@ -16,8 +16,9 @@ export type ToolOutcome = "ok" | "error" | "rejected";
 
 /**
  * How write actions are approved during a run (one user request):
- * - "manual": the first changes of the run are shown together for one decision; once accepted,
- *   later changes in the same run apply without asking. A rejection refuses that batch only.
+ * - "manual": the changes of each model reply are shown together for one decision, and nothing is
+ *   written until the user accepts them. Every reply with changes asks again; a rejection refuses
+ *   that reply's changes only.
  * - "auto": changes apply without asking.
  */
 export type ApprovalMode = "manual" | "auto";
@@ -80,8 +81,6 @@ export async function runAgent(
   const produced: ChatMessage[] = [];
   let toolsEnabled = options.useTools && options.tools.length > 0;
   let toolsUnsupported = false;
-  // In manual mode this turns true when the user accepts the first batch of changes of the run.
-  let writesApproved = options.approval === "auto";
 
   const push = (message: ChatMessage) => {
     conversation.push(message);
@@ -139,17 +138,16 @@ export async function runAgent(
     if (result.toolCalls.length === 0) return finish();
 
     const prepared = result.toolCalls.map((call) => prepareCall(call, options.tools));
+    let writesApproved = options.approval === "auto";
     if (!writesApproved) {
-      // One decision for every change in this reply that is not approved yet.
+      // One decision for every change in this reply; nothing is written before it.
       const requests = await previewWrites(prepared);
       if (requests.length > 0) {
-        let accepted = false;
         try {
-          accepted = await options.confirm(requests);
+          writesApproved = await options.confirm(requests);
         } catch {
-          accepted = false;
+          writesApproved = false;
         }
-        if (accepted) writesApproved = true;
       }
     }
 

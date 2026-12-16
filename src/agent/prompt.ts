@@ -2,6 +2,9 @@
  * The system prompt only contains fixed instructions. Document content is untrusted and goes into
  * user messages or tool results, never here.
  */
+
+import type { ApprovalMode } from "./loop";
+
 /** Advice on using groups of tools; a line is included only when all its tools are offered. */
 const TOOL_GUIDANCE: Array<{ tools: string[]; text: string }> = [
   {
@@ -37,7 +40,8 @@ const TOOL_GUIDANCE: Array<{ tools: string[]; text: string }> = [
 export function buildSystemPrompt(
   hostName: string,
   toolsAvailable: boolean,
-  toolNames: string[] = []
+  toolNames: string[] = [],
+  approval: ApprovalMode = "manual"
 ): string {
   const lines = [
     `You are an assistant working inside Microsoft ${hostName}, in a task pane next to the user's file.`,
@@ -47,7 +51,9 @@ export function buildSystemPrompt(
   if (toolsAvailable) {
     lines.push(
       `You can use tools to read and change the ${hostName} file. Read before you write when you need context.`,
-      "Every change you make is shown to the user, who can accept or reject it. If a change is rejected, do not retry it unless asked."
+      approval === "manual"
+        ? "The changes of each of your replies are shown to the user, who accepts or rejects them before anything is written. Make all the changes of a task in one reply, with every tool call together, so the user reviews the whole change at once: do not spread one piece of writing over several replies. If a change is rejected, do not retry it unless asked."
+        : "Your changes are applied as soon as you make them, without asking the user, so make only the changes the request calls for."
     );
     for (const guidance of TOOL_GUIDANCE) {
       if (guidance.tools.every((name) => toolNames.includes(name))) lines.push(guidance.text);

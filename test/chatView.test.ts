@@ -8,7 +8,13 @@ import { createFakeWord } from "./fakes/word";
 
 function render(toolset: HostToolset): string {
   const props: ChatViewProps = {
-    settings: { baseUrl: "https://gateway.test/v1", token: "t", model: "m", remember: false, baseUrlLocked: false },
+    settings: {
+      baseUrl: "https://gateway.test/v1",
+      token: "t",
+      model: "m",
+      remember: false,
+      baseUrlLocked: false,
+    },
     models: ["m"],
     modelsError: null,
     toolset,
@@ -29,5 +35,12 @@ describe("ChatView", () => {
     const { trackChanges: _unused, ...withoutTracking } = word;
     expect(render(withoutTracking)).not.toContain("Track OpenPane");
     expect(render(withoutTracking)).toContain("How changes are approved");
+  });
+
+  it("shows the approval modes as two short buttons", () => {
+    const html = render(createWordToolset(createFakeWord({ paragraphs: ["a"] }).run));
+    expect(html).toMatch(/<button[^>]*aria-pressed="true"[^>]*>Manual<\/button>/);
+    expect(html).toMatch(/<button[^>]*aria-pressed="false"[^>]*>Auto-accept<\/button>/);
+    expect(html).not.toContain("once per request");
   });
 });

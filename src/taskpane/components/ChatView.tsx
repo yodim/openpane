@@ -9,6 +9,7 @@ import {
   Switch,
   Text,
   Textarea,
+  ToggleButton,
   Tooltip,
   makeStyles,
   tokens,
@@ -22,6 +23,19 @@ import type { ChatMessage } from "../../providers/types";
 import type { HostToolset } from "../../tools/common";
 import { ConfirmationCard } from "./ConfirmationCard";
 import { MarkdownView } from "./MarkdownView";
+
+const APPROVAL_MODES: Array<{ value: ApprovalMode; label: string; help: string }> = [
+  {
+    value: "manual",
+    label: "Manual",
+    help: "OpenPane shows the changes it wants to make and writes nothing until you accept them.",
+  },
+  {
+    value: "auto",
+    label: "Auto-accept",
+    help: "OpenPane applies its changes without asking. Use Undo in Office to revert them.",
+  },
+];
 
 const useStyles = makeStyles({
   root: { display: "flex", flexDirection: "column", height: "100vh" },
@@ -66,6 +80,7 @@ const useStyles = makeStyles({
     padding: tokens.spacingHorizontalS,
     borderTop: `1px solid ${tokens.colorNeutralStroke2}`,
   },
+  approval: { display: "flex", gap: tokens.spacingHorizontalXS },
   footerRow: {
     display: "flex",
     alignItems: "center",
@@ -203,7 +218,8 @@ export function ChatView(props: ChatViewProps) {
       content: buildSystemPrompt(
         toolset.hostName,
         useTools,
-        toolset.tools.map((tool) => tool.name)
+        toolset.tools.map((tool) => tool.name),
+        props.approval
       ),
     };
     const provider = createOpenAICompatibleProvider({
@@ -419,23 +435,20 @@ export function ChatView(props: ChatViewProps) {
           )}
         </div>
         {toolset.tools.length > 0 ? (
-          <Tooltip
-            content="Manual: you approve the changes once per request. Auto-accept: changes are applied without asking; undo them in the document if needed."
-            relationship="description"
-          >
-            <Select
-              aria-label="How changes are approved"
-              size="small"
-              value={props.approval}
-              disabled={busy}
-              onChange={(_, data) =>
-                props.onApprovalChange(data.value === "auto" ? "auto" : "manual")
-              }
-            >
-              <option value="manual">Manual: approve changes once per request</option>
-              <option value="auto">Auto-accept: apply changes without asking</option>
-            </Select>
-          </Tooltip>
+          <div className={styles.approval} role="group" aria-label="How changes are approved">
+            {APPROVAL_MODES.map((mode) => (
+              <Tooltip key={mode.value} content={mode.help} relationship="description">
+                <ToggleButton
+                  size="small"
+                  checked={props.approval === mode.value}
+                  disabled={busy}
+                  onClick={() => props.onApprovalChange(mode.value)}
+                >
+                  {mode.label}
+                </ToggleButton>
+              </Tooltip>
+            ))}
+          </div>
         ) : null}
         {toolset.trackChanges && toolset.tools.length > 0 ? (
           <Tooltip
