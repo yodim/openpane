@@ -7,12 +7,20 @@ import {
   ToolArgumentError,
   clip,
   defineTool,
+  optionalBoolean,
   optionalInteger,
   requireInteger,
   requireString,
   truncate,
 } from "./common";
 import { MarkdownBlock, isInlineContent, parseMarkdown } from "./markdown";
+import {
+  MAX_SEARCH_LENGTH,
+  SearchOptions,
+  findMatches,
+  matchContext,
+  toWordSearchText,
+} from "./textSearch";
 import { WriteAnchor, writeBlocks, writeInline } from "./wordWriter";
 
 export type WordRun = <T>(batch: (context: Word.RequestContext) => Promise<T>) => Promise<T>;
@@ -177,6 +185,52 @@ function excerpt(text: string, maxChars = 60): string {
 
 function joinText(paragraphs: Word.Paragraph[]): string {
   return paragraphs.map((paragraph) => paragraph.text).join("\n");
+}
+
+const MAX_SEARCH_RESULTS = 50;
+
+const SEARCH_OPTION_PROPERTIES = {
+  matchCase: {
+    type: "boolean",
+    description: "Match upper and lower case exactly (default false).",
+  },
+  wholeWord: {
+    type: "boolean",
+    description: "Match whole words only, not parts of longer words (default false).",
+  },
+};
+
+function parseSearchText(raw: Record<string, unknown>, key: string): string {
+  const text = requireString(raw, key);
+  if (text.length > MAX_SEARCH_LENGTH) {
+    throw new ToolArgumentError(`"${key}" must be at most ${MAX_SEARCH_LENGTH} characters.`);
+  }
+  if (/[\r\n]/.test(text)) {
+    throw new ToolArgumentError(`"${key}" must be text within one paragraph (no line breaks).`);
+  }
+  return text;
+}
+
+function parseSearchOptions(raw: Record<string, unknown>): SearchOptions {
+  return {
+    matchCase: optionalBoolean(raw, "matchCase", false),
+    wholeWord: optionalBoolean(raw, "wholeWord", false),
+  };
+}
+
+/** Runs Word's Find on the body and loads the matches. */
+async function searchBody(
+  context: Word.RequestContext,
+  text: string,
+  options: SearchOptions
+): Promise<Word.Range[]> {
+  const results = context.document.body.search(toWordSearchText(text), {
+    matchCase: options.matchCase,
+    matchWholeWord: options.wholeWord,
+  });
+  results.load("text");
+  await context.sync();
+  return results.items;
 }
 
 export function createWordTools(run: WordRun): AnyToolSpec[] {
@@ -589,16 +643,102 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
       }),
   });
 
+  const searchText = defineTool<{ text: string } & SearchOptions>({
+    name: "search_text",
+    description: `Finds text in the document and returns the number of matches and, for each of the first ${MAX_SEARCH_RESULTS}, its paragraph number and the text around it. Searches within paragraphs, table cells included.`,
+    parameters: {
+      type: "object",
+      properties: {
+        text: {
+          type: "string",
+          description: `Text to find, within one paragraph, at most ${MAX_SEARCH_LENGTH} characters.`,
+        },
+        ...SEARCH_OPTION_PROPERTIES,
+      },
+      required: ["text"],
+      additionalProperties: false,
+    },
+    kind: "read",
+    parse: (raw) => ({ text: parseSearchText(raw, "text"), ...parseSearchOptions(raw) }),
+    execute: ({ text, ...options }) =>
+      run(async (context) => {
+        const items = await loadParagraphs(context, "text");
+        const matches: Array<Record<string, unknown>> = [];
+        let count = 0;
+        items.forEach((paragraph, index) => {
+          for (const match of findMatches(paragraph.text, text, options)) {
+            count += 1;
+            if (matches.length < MAX_SEARCH_RESULTS) {
+              matches.push({ paragraph: index + 1, ...matchContext(paragraph.text, match) });
+            }
+          }
+        });
+        return { count, matches, ...(count > matches.length ? { truncated: true } : {}) };
+      }),
+  });
+
+  const replaceText = defineTool<{ find: string; replace: string } & SearchOptions>({
+    name: "replace_text",
+    description:
+      "Replaces every occurrence of a text in the document, table cells included, keeping the formatting of each occurrence. Use it for a word, name or phrase that appears in several places; use search_text first to check the matches.",
+    parameters: {
+      type: "object",
+      properties: {
+        find: {
+          type: "string",
+          description: `Text to replace, within one paragraph, at most ${MAX_SEARCH_LENGTH} characters.`,
+        },
+        replace: {
+          type: "string",
+          description: "Replacement text, plain text (empty to delete the matches).",
+        },
+        ...SEARCH_OPTION_PROPERTIES,
+      },
+      required: ["find", "replace"],
+      additionalProperties: false,
+    },
+    kind: "write",
+    parse: (raw) => ({
+      find: parseSearchText(raw, "find"),
+      replace: requireString(raw, "replace", { allowEmpty: true }),
+      ...parseSearchOptions(raw),
+    }),
+    preview: ({ find, replace, ...options }) =>
+      run(async (context) => {
+        const matches = await searchBody(context, find, options);
+        if (matches.length === 0) throw new Error(`"${find}" does not appear in the document.`);
+        const settings = [
+          options.matchCase ? "matching case" : "",
+          options.wholeWord ? "whole words only" : "",
+        ].filter(Boolean);
+        return {
+          action: "Replace text",
+          target: `${plural(matches.length, "occurrence")} in the document${settings.length > 0 ? ` (${settings.join(", ")})` : ""}`,
+          content: clip(replace),
+          current: clip(find),
+        };
+      }),
+    execute: ({ find, replace, ...options }) =>
+      run(async (context) => {
+        const matches = await searchBody(context, find, options);
+        for (const match of matches) match.insertText(replace, "Replace");
+        await context.sync();
+        return { replaced: matches.length };
+      }),
+  });
+
   return [
     getSelection,
     getDocumentText,
     getOutline,
     readParagraphs,
+    searchText,
     replaceSelection,
     insertContent,
     replaceParagraphs,
     insertAfterParagraph,
     deleteParagraphs,
+    replaceText,
   ];
 }
 

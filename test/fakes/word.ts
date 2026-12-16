@@ -42,6 +42,8 @@ const STYLE_NAMES: Record<string, string> = {
 
 export class FakeDocument {
   nodes: Node[] = [];
+  /** Search texts received by body.search, as Word gets them. */
+  searches: string[] = [];
   lists = new Map<number, FakeList>();
   nextListId = 1;
   syncs = 0;
@@ -69,6 +71,8 @@ export class FakeDocument {
 
 export class FakeParagraph {
   runs: FakeRun[] = [];
+  /** Ranges that start or end here; like Word's, they move when text before them changes. */
+  ranges = new Set<FakeRange>();
   builtIn = "Normal";
   customStyle: string | undefined;
   listId: number | undefined;
@@ -225,6 +229,7 @@ export class FakeParagraph {
         ? (this.runs[index] ?? this.runs[index - 1])
         : (this.runs[index - 1] ?? this.runs[index]);
     this.runs.splice(index, 0, { ...(neighbour ?? {}), text });
+    this.moveRanges((position) => (position > offset ? position + text.length : position));
     return offset + text.length;
   }
 
@@ -232,6 +237,16 @@ export class FakeParagraph {
     const from = this.splitAt(start);
     const to = this.splitAt(end);
     this.runs.splice(from, to - from);
+    this.moveRanges((position) =>
+      position >= end ? position - (end - start) : Math.min(position, start)
+    );
+  }
+
+  private moveRanges(move: (position: number) => number): void {
+    for (const range of this.ranges) {
+      if (range.start === this) range.startOffset = move(range.startOffset);
+      if (range.end === this) range.endOffset = move(range.endOffset);
+    }
   }
 
   format(start: number, end: number, format: RunFormat): void {
@@ -261,10 +276,13 @@ export class FakeParagraph {
 export class FakeRange {
   constructor(
     readonly start: FakeParagraph,
-    readonly startOffset: number,
+    public startOffset: number,
     readonly end: FakeParagraph,
-    readonly endOffset: number
-  ) {}
+    public endOffset: number
+  ) {
+    start.ranges.add(this);
+    end.ranges.add(this);
+  }
 
   load() {
     return this;
@@ -305,8 +323,9 @@ export class FakeRange {
     if (location === "Replace") {
       if (this.start !== this.end) throw new Error("Not supported by the fake: replacing across paragraphs.");
       // The new text takes the formatting of the first replaced character.
-      const end = this.start.insertAt(this.startOffset, text, this.isEmpty ? "before" : "after");
-      this.start.removeText(end, end + (this.endOffset - this.startOffset));
+      const length = this.endOffset - this.startOffset;
+      const end = this.start.insertAt(this.startOffset, text, length === 0 ? "before" : "after");
+      this.start.removeText(end, end + length);
       return new FakeRange(this.start, this.startOffset, this.start, end);
     }
     const [paragraph, offset] =
@@ -570,6 +589,29 @@ export function createFakeWord(initial: { paragraphs: ParagraphInit[]; selection
       const table = new FakeTable(doc, rows, columns, values, "Normal");
       doc.insertNode(table, location === "Start" ? 0 : doc.nodes.length);
       return table;
+    },
+    /** Word's Find within paragraphs; "^^" stands for a literal "^". */
+    search(text: string, options: { matchCase?: boolean; matchWholeWord?: boolean } = {}) {
+      doc.searches.push(text);
+      const query = text.replace(/\^\^/g, "^");
+      const fold = (value: string) => (options.matchCase ? value : value.toLowerCase());
+      const isWord = (char: string | undefined) => char !== undefined && /[A-Za-z0-9_]/.test(char);
+      const ranges: FakeRange[] = [];
+      for (const paragraph of doc.paragraphs()) {
+        const haystack = fold(paragraph.text);
+        let at = haystack.indexOf(fold(query));
+        while (at !== -1) {
+          const end = at + query.length;
+          const whole = !isWord(paragraph.text[at - 1]) && !isWord(paragraph.text[end]);
+          if (!options.matchWholeWord || whole) {
+            ranges.push(new FakeRange(paragraph, at, paragraph, end));
+            at = haystack.indexOf(fold(query), end);
+          } else {
+            at = haystack.indexOf(fold(query), at + 1);
+          }
+        }
+      }
+      return collection(ranges);
     },
   };
 

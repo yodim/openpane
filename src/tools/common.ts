@@ -124,6 +124,17 @@ export function requireInteger(raw: Record<string, unknown>, key: string, min: n
   return value;
 }
 
+export function optionalBoolean(
+  raw: Record<string, unknown>,
+  key: string,
+  fallback: boolean
+): boolean {
+  const value = raw[key];
+  if (value === undefined || value === null) return fallback;
+  if (typeof value !== "boolean") throw new ToolArgumentError(`"${key}" must be true or false.`);
+  return value;
+}
+
 export function truncate(text: string, maxChars: number): { text: string; truncated: boolean } {
   if (text.length <= maxChars) return { text, truncated: false };
   return { text: text.slice(0, maxChars), truncated: true };

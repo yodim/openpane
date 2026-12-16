@@ -180,9 +180,19 @@ describe("Word tools", () => {
     const { tools } = createWordToolset(word.run);
     expectToolset(
       tools,
-      ["get_selection", "get_document_text", "get_outline", "read_paragraphs"],
-      ["replace_selection", "insert_content", "replace_paragraphs", "insert_after_paragraph", "delete_paragraphs"]
+      ["get_selection", "get_document_text", "get_outline", "read_paragraphs", "search_text"],
+      [
+        "replace_selection",
+        "insert_content",
+        "replace_paragraphs",
+        "insert_after_paragraph",
+        "delete_paragraphs",
+        "replace_text",
+      ]
     );
+    // Find and replace only need WordApi 1.1.
+    expect(byName(tools, "search_text").requires).toBeUndefined();
+    expect(byName(tools, "replace_text").requires).toBeUndefined();
     for (const name of ["get_outline", "read_paragraphs", "replace_selection", "insert_content", "delete_paragraphs"]) {
       expect(byName(tools, name).requires).toEqual({ set: "WordApi", version: "1.3" });
     }
@@ -341,6 +351,72 @@ describe("Word tools", () => {
       });
       await call(tools, "delete_paragraphs", { from: 8 });
       expect(word.describe().slice(-2)).toEqual(["table(Other, header 0): a | b", "Normal: "]);
+    });
+  });
+
+  describe("find and replace", () => {
+    it("finds text with paragraph numbers and context", async () => {
+      const word = createFakeWord({
+        paragraphs: ["The Acme report.", { table: [["acme", "x"]] }, "Acmeville is not ACME's town."],
+      });
+      const { tools } = createWordToolset(word.run);
+      expect(await call(tools, "search_text", { text: "acme" })).toEqual({
+        count: 4,
+        matches: [
+          { paragraph: 1, before: "The ", match: "Acme", after: " report." },
+          { paragraph: 2, before: "", match: "acme", after: "" },
+          { paragraph: 4, before: "", match: "Acme", after: "ville is not ACME's town." },
+          { paragraph: 4, before: "Acmeville is not ", match: "ACME", after: "'s town." },
+        ],
+      });
+      const whole = (await call(tools, "search_text", { text: "acme", wholeWord: true })) as { count: number };
+      expect(whole.count).toBe(3);
+      const exact = (await call(tools, "search_text", { text: "Acme", matchCase: true })) as {
+        matches: Array<{ paragraph: number }>;
+      };
+      expect(exact.matches.map((m) => m.paragraph)).toEqual([1, 4]);
+    });
+
+    it("caps the list of matches and refuses long or multi-line search texts", async () => {
+      const word = createFakeWord({ paragraphs: ["a ".repeat(60)] });
+      const { tools } = createWordToolset(word.run);
+      expect(await call(tools, "search_text", { text: "a" })).toMatchObject({ count: 60, truncated: true });
+      const search = byName(tools, "search_text");
+      expect(() => search.parse({ text: "x".repeat(256) })).toThrow(/at most 255/);
+      expect(() => search.parse({ text: "a\nb" })).toThrow(/one paragraph/);
+      expect(() => search.parse({ text: "a", matchCase: "yes" })).toThrow(ToolArgumentError);
+    });
+
+    it("replaces every occurrence and keeps each one's formatting", async () => {
+      const word = createFakeWord({ paragraphs: ["Acme and acme", "Call Acme."] });
+      word.doc.paragraphs()[0].format(0, 4, { bold: true });
+      const replace = byName(createWordToolset(word.run).tools, "replace_text");
+      const args = replace.parse({ find: "acme", replace: "Initech" });
+      expect(await replace.preview!(args)).toEqual({
+        action: "Replace text",
+        target: "3 occurrences in the document",
+        content: "Initech",
+        current: "acme",
+      });
+      expect(await replace.execute(args)).toEqual({ replaced: 3 });
+      expect(word.texts()).toEqual(["Initech and Initech", "Call Initech."]);
+      expect(runsOf(word, 0)[0]).toEqual({ text: "Initech", bold: true });
+    });
+
+    it("passes options and escapes ^ for Word, and refuses a change with no match", async () => {
+      const word = createFakeWord({ paragraphs: ["x^2 and X^2"] });
+      const { tools } = createWordToolset(word.run);
+      const replace = byName(tools, "replace_text");
+      const args = replace.parse({ find: "x^2", replace: "", matchCase: true, wholeWord: true });
+      expect((await replace.preview!(args)).target).toBe(
+        "1 occurrence in the document (matching case, whole words only)"
+      );
+      await replace.execute(args);
+      expect(word.texts()).toEqual([" and X^2"]);
+      expect(word.doc.searches.at(-1)).toBe("x^^2");
+      await expect(replace.preview!(replace.parse({ find: "zzz", replace: "y" }))).rejects.toThrow(
+        /does not appear/
+      );
     });
   });
 
