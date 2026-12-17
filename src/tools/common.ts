@@ -52,6 +52,23 @@ export interface ToolSpec<A = Record<string, unknown>> {
   execute: (args: A) => Promise<unknown>;
 }
 
+/**
+ * Takes back what a write that failed half way had already done, so the file is left as it was
+ * and a retry does not do it twice. Office.js refuses to use an object that a failed batch never
+ * created, and the write's own error is the one to report, so errors here are ignored.
+ */
+export async function undoPartial(
+  context: { sync(): Promise<unknown> },
+  queue: () => void
+): Promise<void> {
+  try {
+    queue();
+    await context.sync();
+  } catch {
+    // Nothing more can be taken back.
+  }
+}
+
 /** Type-erased tool, as stored in tool lists. */
 
 export type AnyToolSpec = ToolSpec<any>;

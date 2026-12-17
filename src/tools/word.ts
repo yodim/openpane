@@ -196,6 +196,26 @@ function excerpt(text: string, maxChars = 60): string {
   return trimmed.length <= maxChars ? trimmed : `${trimmed.slice(0, maxChars)}…`;
 }
 
+/**
+ * Deletes the paragraphs that new content replaces, once that content is written. New content goes
+ * first so that a failure never loses text; if the old paragraphs then cannot all go, the error
+ * says so, so that the model reads the document again rather than writing the content twice.
+ */
+async function deleteReplaced(
+  context: Word.RequestContext,
+  paragraphs: Word.Paragraph[]
+): Promise<void> {
+  try {
+    for (const paragraph of paragraphs) paragraph.delete();
+    await context.sync();
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    throw new Error(
+      `${reason} The new content was written, but the paragraphs it replaces were not all deleted: read the paragraphs again before changing anything.`
+    );
+  }
+}
+
 function joinText(paragraphs: Word.Paragraph[]): string {
   return paragraphs.map((paragraph) => paragraph.text).join("\n");
 }
@@ -519,8 +539,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
           paragraph: anchor,
         });
         if (target.kind === "paragraphs") {
-          for (const paragraph of target.paragraphs) paragraph.delete();
-          await context.sync();
+          await deleteReplaced(context, target.paragraphs);
           return {
             replaced: plural(target.paragraphs.length, "paragraph"),
             written,
@@ -717,8 +736,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
           at: "afterParagraph",
           paragraph: picked[picked.length - 1],
         });
-        for (const paragraph of picked) paragraph.delete();
-        await context.sync();
+        await deleteReplaced(context, picked);
         return {
           replaced: rangeLabel(from, to),
           written,

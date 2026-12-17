@@ -20,6 +20,7 @@ import {
   defineTool,
   optionalBoolean,
   requireString,
+  undoPartial,
 } from "./common";
 
 export type ExcelRun = <T>(batch: (context: Excel.RequestContext) => Promise<T>) => Promise<T>;
@@ -441,7 +442,13 @@ function applyCellFormat(range: Excel.Range, format: CellFormat): void {
 }
 
 const TABLE_NAME = /^[A-Za-z_\\][A-Za-z0-9_.]{0,254}$/;
-const TABLE_STYLE = /^TableStyle(Light|Medium|Dark)\d{1,2}$/;
+/** Built-in table styles and how many of each kind Excel has. */
+const TABLE_STYLES: Record<string, number> = { Light: 21, Medium: 28, Dark: 11 };
+
+function isBuiltInTableStyle(style: string): boolean {
+  const match = /^TableStyle(Light|Medium|Dark)([1-9]\d?)$/.exec(style);
+  return match !== null && Number(match[2]) <= TABLE_STYLES[match[1]];
+}
 const MAX_SORT_KEYS = 3;
 
 /** Loads the workbook's tables and finds one by name (case ignored). */
@@ -829,14 +836,35 @@ function setHighlight(format: Excel.ConditionalRangeFormat, spec: CfSpec): void 
   if (spec.font) format.font.color = spec.font;
 }
 
-function addConditionalFormat(range: Excel.Range, spec: CfSpec): void {
-  const formats = range.conditionalFormats;
+/** The kind of conditional format Excel creates for a rule. */
+function conditionalFormatType(
+  spec: CfSpec
+): Parameters<Excel.ConditionalFormatCollection["add"]>[0] {
+  switch (spec.rule.kind) {
+    case "colorScale":
+      return "ColorScale";
+    case "dataBar":
+      return "DataBar";
+    case "cellValue":
+      return "CellValue";
+    case "textContains":
+      return "ContainsText";
+    case "topBottom":
+      return "TopBottom";
+    case "formula":
+      return "Custom";
+    default:
+      return "PresetCriteria";
+  }
+}
+
+/** Sets up a conditional format created with conditionalFormatType(spec). */
+function configureConditionalFormat(added: Excel.ConditionalFormat, spec: CfSpec): void {
   const { rule } = spec;
   switch (rule.kind) {
     case "colorScale": {
       const [low, middle, high] = rule.colors;
-      const format = formats.add("ColorScale");
-      format.colorScale.criteria = {
+      added.colorScale.criteria = {
         minimum: { type: "LowestValue", color: low },
         ...(high ? { midpoint: { type: "Percentile", formula: "50", color: middle } } : {}),
         maximum: { type: "HighestValue", color: high ?? middle },
@@ -844,10 +872,10 @@ function addConditionalFormat(range: Excel.Range, spec: CfSpec): void {
       return;
     }
     case "dataBar":
-      formats.add("DataBar").dataBar.positiveFormat.fillColor = rule.color;
+      added.dataBar.positiveFormat.fillColor = rule.color;
       return;
     case "cellValue": {
-      const format = formats.add("CellValue").cellValue;
+      const format = added.cellValue;
       setHighlight(format.format, spec);
       format.rule = {
         formula1: rule.value,
@@ -857,26 +885,26 @@ function addConditionalFormat(range: Excel.Range, spec: CfSpec): void {
       return;
     }
     case "textContains": {
-      const format = formats.add("ContainsText").textComparison;
+      const format = added.textComparison;
       setHighlight(format.format, spec);
       format.rule = { operator: "Contains", text: rule.text };
       return;
     }
     case "topBottom": {
-      const format = formats.add("TopBottom").topBottom;
+      const format = added.topBottom;
       setHighlight(format.format, spec);
       const side = rule.bottom ? "Bottom" : "Top";
       format.rule = { rank: rule.rank, type: `${side}${rule.percent ? "Percent" : "Items"}` };
       return;
     }
     case "formula": {
-      const format = formats.add("Custom").custom;
+      const format = added.custom;
       setHighlight(format.format, spec);
       format.rule.formula = rule.formula;
       return;
     }
     default: {
-      const format = formats.add("PresetCriteria").preset;
+      const format = added.preset;
       setHighlight(format.format, spec);
       format.rule = { criterion: rule.kind === "duplicates" ? "DuplicateValues" : "UniqueValues" };
     }
@@ -1062,23 +1090,31 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
       run(async (context) => {
         const range = getRange(context, address);
         range.load(["address", "rowCount", "columnCount"]);
+        const first = range.getCell(0, 0);
+        first.load("formulas");
         await context.sync();
         const cells = range.rowCount * range.columnCount;
         if (cells > MAX_WRITE_CELLS) {
           throw new ToolArgumentError(`At most ${MAX_WRITE_CELLS} cells per write.`);
         }
-        const first = range.getCell(0, 0);
-        first.formulas = [[formula]];
-        if (cells > 1) {
-          // R1C1 notation is the same in every cell for the same relative formula.
-          first.load("formulasR1C1");
+        const previous = first.formulas;
+        try {
+          first.formulas = [[formula]];
+          if (cells > 1) {
+            // R1C1 notation is the same in every cell for the same relative formula.
+            first.load("formulasR1C1");
+            await context.sync();
+            const relative = first.formulasR1C1[0][0];
+            range.formulasR1C1 = Array.from({ length: range.rowCount }, () =>
+              Array.from({ length: range.columnCount }, () => relative)
+            );
+          }
           await context.sync();
-          const relative = first.formulasR1C1[0][0];
-          range.formulasR1C1 = Array.from({ length: range.rowCount }, () =>
-            Array.from({ length: range.columnCount }, () => relative)
-          );
+        } catch (error) {
+          // The first cell may already hold the formula: put back what it held.
+          await undoPartial(context, () => (first.formulas = previous));
+          throw error;
         }
-        await context.sync();
         return { address: range.address, formula, cells };
       }),
   });
@@ -1126,8 +1162,14 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
         if (activate) sheet.activate();
         await context.sync();
         if (anchor) {
-          sheet.position = anchor.position + 1;
-          await context.sync();
+          try {
+            sheet.position = anchor.position + 1;
+            await context.sync();
+          } catch (error) {
+            // The new sheet is empty: remove it, or a retry would fail on its name.
+            await undoPartial(context, () => sheet.delete());
+            throw error;
+          }
         }
         sheet.load("name,position");
         await context.sync();
@@ -1458,9 +1500,10 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
         );
       }
       const style = present(raw, "style") ? requireString(raw, "style").trim() : undefined;
-      if (style !== undefined && !TABLE_STYLE.test(style)) {
+      // Checked here so that nothing can fail once the table exists.
+      if (style !== undefined && !isBuiltInTableStyle(style)) {
         throw new ToolArgumentError(
-          '"style" must be a built-in table style such as "TableStyleMedium2".'
+          '"style" must be a built-in table style: TableStyleLight1 to 21, TableStyleMedium1 to 28 or TableStyleDark1 to 11.'
         );
       }
       return {
@@ -1703,13 +1746,19 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
           source,
           SERIES_BY[spec.seriesBy]
         );
-        if (spec.title) chart.title.text = spec.title;
-        if (spec.legend === "none") chart.legend.visible = false;
-        else if (spec.legend) chart.legend.position = LEGEND[spec.legend];
-        chart.setPosition(position.range);
-        chart.load("name");
-        worksheet.load("name");
-        await context.sync();
+        try {
+          if (spec.title) chart.title.text = spec.title;
+          if (spec.legend === "none") chart.legend.visible = false;
+          else if (spec.legend) chart.legend.position = LEGEND[spec.legend];
+          chart.setPosition(position.range);
+          chart.load("name");
+          worksheet.load("name");
+          await context.sync();
+        } catch (error) {
+          // Deleting a chart leaves its data alone; a retry would otherwise add a second chart.
+          await undoPartial(context, () => chart.delete());
+          throw error;
+        }
         return {
           chart: chart.name,
           sheet: worksheet.name,
@@ -1774,10 +1823,26 @@ export function createExcelTools(run: ExcelRun): AnyToolSpec[] {
     execute: (spec) =>
       run(async (context) => {
         const range = getRange(context, spec.address);
-        if (spec.replace) range.conditionalFormats.clearAll();
-        addConditionalFormat(range, spec);
-        range.load("address");
-        await context.sync();
+        // Add the rule on its own first: Excel checks it (a formula, a value) only then, and a
+        // rule it refuses must neither stay half made nor cost the range its other rules.
+        const added = range.conditionalFormats.add(conditionalFormatType(spec));
+        try {
+          configureConditionalFormat(added, spec);
+          range.load("address");
+          await context.sync();
+        } catch (error) {
+          await undoPartial(context, () => added.delete());
+          throw error;
+        }
+        if (spec.replace) {
+          added.delete();
+          range.conditionalFormats.clearAll();
+          configureConditionalFormat(
+            range.conditionalFormats.add(conditionalFormatType(spec)),
+            spec
+          );
+          await context.sync();
+        }
         return { address: range.address, format: describeCf(spec) };
       }),
   });

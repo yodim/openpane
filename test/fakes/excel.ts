@@ -50,12 +50,13 @@ function fromR1C1(formula: string, row: number, column: number): string {
   );
 }
 
-function conditionalFormat(type: string, address: string) {
+function conditionalFormat(type: string, address: string, sheet: FakeSheet) {
   const format = () => ({
     fill: {} as Record<string, unknown>,
     font: {} as Record<string, unknown>,
   });
-  return {
+  let formula: string | undefined;
+  const created = {
     type,
     address,
     colorScale: {} as Record<string, unknown>,
@@ -63,9 +64,24 @@ function conditionalFormat(type: string, address: string) {
     cellValue: { format: format() } as Record<string, unknown>,
     textComparison: { format: format() } as Record<string, unknown>,
     topBottom: { format: format() } as Record<string, unknown>,
-    custom: { rule: {} as Record<string, unknown>, format: format() },
+    custom: {
+      rule: {
+        get formula() {
+          return formula;
+        },
+        set formula(value: string | undefined) {
+          sheet.book.check("conditionalFormat.formula");
+          formula = value;
+        },
+      } as Record<string, unknown>,
+      format: format(),
+    },
     preset: { format: format() } as Record<string, unknown>,
+    delete() {
+      sheet.conditionalFormats = sheet.conditionalFormats.filter((f) => f !== created);
+    },
   };
+  return created;
 }
 export type FakeConditionalFormat = ReturnType<typeof conditionalFormat>;
 
@@ -86,7 +102,12 @@ export class FakeChart {
     return this;
   }
 
+  delete() {
+    this.sheet.chartItems = this.sheet.chartItems.filter((chart) => chart !== this);
+  }
+
   setPosition(start: FakeRange | string, end?: FakeRange | string) {
+    this.sheet.book.check("chart.setPosition");
     const name = (cell: FakeRange | string) =>
       typeof cell === "string" ? cell : formatA1(cell.box);
     this.position = { start: name(start), ...(end ? { end: name(end) } : {}) };
@@ -291,6 +312,7 @@ export class FakeRange {
   }
 
   set formulasR1C1(formulas: Cell[][]) {
+    this.sheet.book.check("range.formulasR1C1");
     this.assign(formulas, (r, c, value) => {
       const a1 = typeof value === "string" && value.startsWith("=") ? fromR1C1(value, r, c) : value;
       new FakeRange(this.sheet, { r0: r, c0: c, r1: r, c1: c }).values = [[a1]];
@@ -383,7 +405,7 @@ export class FakeRange {
   get conditionalFormats() {
     return {
       add: (type: string) => {
-        const format = conditionalFormat(type, formatA1(this.box));
+        const format = conditionalFormat(type, formatA1(this.box), this.sheet);
         this.sheet.conditionalFormats.push(format);
         return format;
       },
@@ -565,6 +587,7 @@ export class FakeSheet {
   }
 
   set position(index: number) {
+    this.book.check("sheet.position");
     this.book.sheets.splice(this.book.sheets.indexOf(this), 1);
     this.book.sheets.splice(index, 0, this);
   }
@@ -587,6 +610,12 @@ export class FakeBook {
   tables: FakeTable[] = [];
   chartCount = 0;
   active!: FakeSheet;
+  /** Operations that fail, as Excel fails on a value it refuses: to test half-done writes. */
+  failing = new Set<string>();
+
+  check(operation: string) {
+    if (this.failing.has(operation)) throw new Error(`InvalidArgument: ${operation} refused.`);
+  }
 
   sheet(name: string) {
     const sheet = this.sheets.find((s) => s.name.toLowerCase() === name.toLowerCase());

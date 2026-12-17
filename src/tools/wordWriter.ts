@@ -1,5 +1,6 @@
 /* global Word */
 
+import { undoPartial } from "./common";
 import type { ListItem, MarkdownBlock, TextRun } from "./markdown";
 
 /**
@@ -51,6 +52,8 @@ export async function writeBlocks(
         : { kind: anchor.at };
   let first = true;
   const result: WriteResult = { paragraphs: 0, tables: 0 };
+  /** Every paragraph and table added, in the order they were added. */
+  const inserted: Array<Word.Paragraph | Word.Table> = [];
 
   /** Adds an empty paragraph after the cursor. */
   const addParagraph = async (): Promise<Word.Paragraph> => {
@@ -77,6 +80,7 @@ export async function writeBlocks(
         paragraph = cursor.table.insertParagraph("", "After");
         break;
     }
+    inserted.push(paragraph);
     result.paragraphs += 1;
     if (first) {
       // A new paragraph takes the formatting of the one it follows, list membership included.
@@ -96,78 +100,109 @@ export async function writeBlocks(
     cursor = { kind: "paragraph", paragraph, spare: false };
   };
 
-  for (const block of blocks) {
-    switch (block.type) {
-      case "heading":
-        await writeParagraph(`Heading${block.level}` as BuiltInStyle, block.runs);
-        break;
-      case "paragraph":
-        await writeParagraph("Normal", block.runs);
-        break;
-      case "quote":
-        await writeParagraph("Quote", block.runs);
-        break;
-      case "code":
-        for (const line of block.lines) await writeParagraph("NoSpacing", [{ text: line }], true);
-        break;
-      case "list": {
-        const head = await addParagraph();
-        head.styleBuiltIn = "ListParagraph";
-        writeRuns(head, block.items[0].runs);
-        const list = head.startNewList();
-        list.load("id");
-        // eslint-disable-next-line office-addins/no-context-sync-in-loop -- once per list
-        await context.sync();
-        configureLevels(list, block.items);
-        head.listItem.level = block.items[0].level;
-        for (const item of block.items.slice(1)) {
-          const paragraph = list.insertParagraph("", "End");
-          writeRuns(paragraph, item.runs);
-          paragraph.listItem.level = item.level;
-          result.paragraphs += 1;
+  const writeAll = async () => {
+    for (const block of blocks) {
+      switch (block.type) {
+        case "heading":
+          await writeParagraph(`Heading${block.level}` as BuiltInStyle, block.runs);
+          break;
+        case "paragraph":
+          await writeParagraph("Normal", block.runs);
+          break;
+        case "quote":
+          await writeParagraph("Quote", block.runs);
+          break;
+        case "code":
+          for (const line of block.lines) await writeParagraph("NoSpacing", [{ text: line }], true);
+          break;
+        case "list": {
+          const head = await addParagraph();
+          head.styleBuiltIn = "ListParagraph";
+          writeRuns(head, block.items[0].runs);
+          const list = head.startNewList();
+          list.load("id");
+          // eslint-disable-next-line office-addins/no-context-sync-in-loop -- once per list
+          await context.sync();
+          configureLevels(list, block.items);
+          head.listItem.level = block.items[0].level;
+          for (const item of block.items.slice(1)) {
+            const paragraph = list.insertParagraph("", "End");
+            inserted.push(paragraph);
+            writeRuns(paragraph, item.runs);
+            paragraph.listItem.level = item.level;
+            result.paragraphs += 1;
+          }
+          cursor = { kind: "list", list };
+          break;
         }
-        cursor = { kind: "list", list };
-        break;
+        case "table": {
+          const values = [block.header, ...block.rows];
+          const rows = values.length;
+          const columns = block.header.length;
+          let table: Word.Table;
+          if (cursor.kind === "start" || cursor.kind === "end") {
+            const location = cursor.kind === "start" ? "Start" : "End";
+            table = body.insertTable(rows, columns, location, values);
+            cursor = { kind: "table", table };
+          } else if (cursor.kind === "paragraph" && !first) {
+            // After a paragraph written here, or after the empty paragraph that follows a table
+            // written here, which then keeps the two tables apart (Word merges tables that touch).
+            table = cursor.paragraph.insertTable(rows, columns, "After", values);
+            cursor = { kind: "table", table };
+          } else if (cursor.kind === "table") {
+            const separator = await addParagraph();
+            separator.styleBuiltIn = "Normal";
+            table = separator.insertTable(rows, columns, "After", values);
+            cursor = { kind: "table", table };
+          } else {
+            // After a list or after the document's own paragraph: the table goes before a fresh,
+            // checked empty paragraph, which the next block then uses.
+            const spare = await addParagraph();
+            spare.styleBuiltIn = "Normal";
+            table = spare.insertTable(rows, columns, "Before", values);
+            cursor = { kind: "paragraph", paragraph: spare, spare: true };
+          }
+          inserted.push(table);
+          table.getRange("Whole").styleBuiltIn = "Normal";
+          table.styleBuiltIn = "TableGrid";
+          table.headerRowCount = 1;
+          table.rows.getFirst().font.bold = true;
+          result.tables += 1;
+          result.paragraphs += rows * columns;
+          break;
+        }
       }
-      case "table": {
-        const values = [block.header, ...block.rows];
-        const rows = values.length;
-        const columns = block.header.length;
-        let table: Word.Table;
-        if (cursor.kind === "start" || cursor.kind === "end") {
-          const location = cursor.kind === "start" ? "Start" : "End";
-          table = body.insertTable(rows, columns, location, values);
-          cursor = { kind: "table", table };
-        } else if (cursor.kind === "paragraph" && !first) {
-          // After a paragraph written here, or after the empty paragraph that follows a table
-          // written here, which then keeps the two tables apart (Word merges tables that touch).
-          table = cursor.paragraph.insertTable(rows, columns, "After", values);
-          cursor = { kind: "table", table };
-        } else if (cursor.kind === "table") {
-          const separator = await addParagraph();
-          separator.styleBuiltIn = "Normal";
-          table = separator.insertTable(rows, columns, "After", values);
-          cursor = { kind: "table", table };
-        } else {
-          // After a list or after the document's own paragraph: the table goes before a fresh,
-          // checked empty paragraph, which the next block then uses.
-          const spare = await addParagraph();
-          spare.styleBuiltIn = "Normal";
-          table = spare.insertTable(rows, columns, "Before", values);
-          cursor = { kind: "paragraph", paragraph: spare, spare: true };
-        }
-        table.getRange("Whole").styleBuiltIn = "Normal";
-        table.styleBuiltIn = "TableGrid";
-        table.headerRowCount = 1;
-        table.rows.getFirst().font.bold = true;
-        result.tables += 1;
-        result.paragraphs += rows * columns;
+    }
+    await context.sync();
+  };
+
+  try {
+    await writeAll();
+  } catch (error) {
+    await removeInserted(context, inserted);
+    throw error;
+  }
+  return result;
+}
+
+/**
+ * Removes what a failed write inserted. Office.js applies a failed batch up to the step that
+ * failed: the objects created before it exist, and it refuses to use those created after it,
+ * which never existed. Deleting in creation order therefore removes all that was written.
+ */
+function removeInserted(
+  context: Word.RequestContext,
+  inserted: Array<Word.Paragraph | Word.Table>
+): Promise<void> {
+  return undoPartial(context, () => {
+    for (const item of inserted) {
+      try {
+        item.delete();
+      } catch {
         break;
       }
     }
-  }
-  await context.sync();
-  return result;
+  });
 }
 
 /**

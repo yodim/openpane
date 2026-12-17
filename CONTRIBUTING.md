@@ -36,7 +36,8 @@ Keep commits small and focused, with messages in English that follow
   calls `preview` again and refuses the write if the result differs from what the user accepted.
   A preview must therefore depend only on what the change touches (no count of the whole document,
   no time), and must identify its target in a way that changes when the target moves: by its text,
-  or by a hidden `basis` such as slide ids.
+  or by a hidden `basis` such as slide ids. A write that takes several steps must leave the file as
+  it was when a step fails (see `undoPartial`), so that a retry does not do the work twice.
 - Document content is untrusted input. It goes into user messages or tool results, never into the
   system prompt.
 - No third-party scripts, CDNs or telemetry. Requests go only to the configured base URL.

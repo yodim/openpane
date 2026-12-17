@@ -11,6 +11,7 @@ import {
   optionalBoolean,
   requireInteger,
   requireString,
+  undoPartial,
 } from "./common";
 import { SlideParagraph, layoutSlideText, parseSlideText } from "./slideText";
 import {
@@ -474,6 +475,24 @@ async function slideTexts(
   return shapes.items
     .map((shape, index) => ({ name: shape.name, text: texts[index] ?? "" }))
     .filter((shape) => shape.text.trim() !== "");
+}
+
+/**
+ * Deletes the slides that a failed add_slides call added, so that no blank slides stay behind.
+ * New slides are added at the end and moved only at the last step: until they are known by id,
+ * they are the slides past the original count.
+ */
+async function removeAddedSlides(
+  context: PowerPoint.RequestContext,
+  created: PowerPoint.Slide[] | undefined,
+  slideCount: number
+): Promise<void> {
+  try {
+    const added = created ?? (await loadSlides(context)).slice(slideCount);
+    await undoPartial(context, () => added.forEach((slide) => slide.delete()));
+  } catch {
+    // Nothing more can be removed.
+  }
 }
 
 /** Slide ids stay the same when slides move: previews use them to tell whether a slide moved. */
@@ -959,9 +978,15 @@ export function createPowerPointTools(
       run(async (context) => {
         const slide = pickSlide(await loadSlides(context), slideIndex);
         const shape = slide.shapes.addTextBox("", box);
-        await writeShapeText(context, shape.textFrame.textRange, paragraphs, features);
-        shape.load("id");
-        await context.sync();
+        try {
+          await writeShapeText(context, shape.textFrame.textRange, paragraphs, features);
+          shape.load("id");
+          await context.sync();
+        } catch (error) {
+          // Leave no empty or half-filled box behind: a retry would add a second one.
+          await undoPartial(context, () => shape.delete());
+          throw error;
+        }
         return { added: true, slideIndex, shapeId: shape.id };
       }),
   });
@@ -1123,55 +1148,61 @@ export function createPowerPointTools(
         const catalog = await loadLayouts(context, features);
         const position = checkPosition(afterSlide, catalog.slideCount);
         const layouts = specs.map((spec) => chooseLayout(catalog, spec));
-        for (const layout of layouts) {
-          context.presentation.slides.add(
-            layout ? { layoutId: layout.id, slideMasterId: layout.masterId } : undefined
+        let created: PowerPoint.Slide[] | undefined;
+        try {
+          for (const layout of layouts) {
+            context.presentation.slides.add(
+              layout ? { layoutId: layout.id, slideMasterId: layout.masterId } : undefined
+            );
+          }
+          await context.sync();
+          created = (await loadSlides(context)).slice(catalog.slideCount);
+          const described = await describeMany(
+            context,
+            created.map((slide) => slide.shapes),
+            features,
+            false
           );
-        }
-        await context.sync();
-        const created = (await loadSlides(context)).slice(catalog.slideCount);
-        const described = await describeMany(
-          context,
-          created.map((slide) => slide.shapes),
-          features,
-          false
-        );
-        const results = [];
-        for (const [i, spec] of specs.entries()) {
-          const { shapes, infos } = described[i];
-          const roles = classifyPlaceholders(infos);
-          const slide = created[i];
-          const result: Record<string, unknown> = {
-            slideIndex: position + i + 1,
-            ...(layouts[i] ? { layout: layouts[i]?.name } : {}),
-          };
-          if (spec.title.trim() !== "") {
-            result.titleShapeId = await fillText(
-              context,
-              slide,
-              shapes,
-              roles.title,
-              spec.title,
-              TITLE_BOX
-            );
+          const results = [];
+          for (const [i, spec] of specs.entries()) {
+            const { shapes, infos } = described[i];
+            const roles = classifyPlaceholders(infos);
+            const slide = created[i];
+            const result: Record<string, unknown> = {
+              slideIndex: position + i + 1,
+              ...(layouts[i] ? { layout: layouts[i]?.name } : {}),
+            };
+            if (spec.title.trim() !== "") {
+              result.titleShapeId = await fillText(
+                context,
+                slide,
+                shapes,
+                roles.title,
+                spec.title,
+                TITLE_BOX
+              );
+            }
+            if (spec.body.trim() !== "") {
+              result.bodyShapeId = await fillText(
+                context,
+                slide,
+                shapes,
+                roles.body,
+                spec.body,
+                BODY_BOX
+              );
+            }
+            results.push(result);
           }
-          if (spec.body.trim() !== "") {
-            result.bodyShapeId = await fillText(
-              context,
-              slide,
-              shapes,
-              roles.body,
-              spec.body,
-              BODY_BOX
-            );
+          if (position < catalog.slideCount) {
+            created.forEach((slide, i) => slide.moveTo(position + i));
           }
-          results.push(result);
+          await context.sync();
+          return { added: plural(specs.length, "slide"), slides: results };
+        } catch (error) {
+          await removeAddedSlides(context, created, catalog.slideCount);
+          throw error;
         }
-        if (position < catalog.slideCount) {
-          created.forEach((slide, i) => slide.moveTo(position + i));
-        }
-        await context.sync();
-        return { added: plural(specs.length, "slide"), slides: results };
       }),
   });
 

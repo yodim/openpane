@@ -4,6 +4,16 @@
  * paragraph and font formatting set through text ranges. load() is a no-op and properties are live.
  */
 
+/**
+ * Operations that fail, as PowerPoint fails on a value it refuses: to test half-done writes. One set
+ * for the module, emptied by each createFakePowerPoint.
+ */
+const failing = new Set<string>();
+
+function check(operation: string): void {
+  if (failing.has(operation)) throw new Error(`InvalidArgument: ${operation} refused.`);
+}
+
 interface Geometry {
   left: number;
   top: number;
@@ -94,6 +104,7 @@ export class FakeTextRange {
   }
 
   set text(value: string) {
+    check("text");
     if (this.start !== 0 || this.length !== undefined) {
       throw new Error("Not supported by the fake: setting the text of a substring.");
     }
@@ -298,6 +309,7 @@ export class FakeSlide {
   }
 
   moveTo(index: number): void {
+    check("slide.moveTo");
     this.list.splice(this.list.indexOf(this), 1);
     this.list.splice(index, 0, this);
   }
@@ -306,6 +318,7 @@ export class FakeSlide {
 const TITLE = { left: 60, top: 30, width: 840, height: 80 };
 
 export function createFakePowerPoint(options: { baseLevel?: number } = {}) {
+  failing.clear();
   const baseLevel = options.baseLevel ?? 0;
   const titleSlide = new FakeLayout("L1", "Title Slide", [
     { name: "Title 1", placeholder: "CenterTitle", left: 120, top: 140, width: 720, height: 120 },
@@ -420,6 +433,7 @@ export function createFakePowerPoint(options: { baseLevel?: number } = {}) {
   return {
     slides,
     masters,
+    failing,
     select(indexes: number[]) {
       selected = indexes.map((i) => slides[i]);
     },

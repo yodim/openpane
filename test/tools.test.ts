@@ -234,6 +234,26 @@ describe("Word tools", () => {
       ]);
     });
 
+    it("leaves the document as it was when writing fails half way", async () => {
+      const word = sample();
+      const { tools } = createWordToolset(word.run);
+      const before = word.describe();
+      // Word refuses a table of 64 columns, after the heading, the text and the list are written.
+      const columns = Array.from({ length: 64 }, (_, i) => `c${i + 1}`);
+      const wide = `| ${columns.join(" | ")} |\n|${" --- |".repeat(64)}\n| ${columns.join(" | ")} |`;
+      const markdown = `## Results\n\nText.\n\n- one\n- two\n\n${wide}`;
+      await expect(call(tools, "replace_paragraphs", { from: 2, to: 3, markdown })).rejects.toThrow(
+        /at most 63 columns/
+      );
+      expect(word.describe()).toEqual(before);
+      for (const location of ["start", "end"]) {
+        await expect(call(tools, "insert_content", { markdown, location })).rejects.toThrow(
+          /at most 63 columns/
+        );
+        expect(word.describe()).toEqual(before);
+      }
+    });
+
     it("refuses table cells and missing paragraphs, and validates ranges", async () => {
       const { tools } = createWordToolset(sample().run);
       const replace = byName(tools, "replace_paragraphs");
@@ -1212,6 +1232,32 @@ describe("PowerPoint tools", () => {
     expect(now.content).toBe(approved.content);
     expect(samePreview(now, approved)).toBe(false);
     expect(samePreview(await addTextBox.preview!(args), now)).toBe(true);
+  });
+
+  it("leaves the slides as they were when adding fails half way", async () => {
+    const ppt = createFakePowerPoint();
+    const { tools } = createPowerPointToolset(ppt.run, supports("1.8"));
+    const describe = () =>
+      ppt.slides.map((slide) => slide.shapeItems.map((shape) => shape.name).join(", "));
+    const before = describe();
+
+    // The slides are added, then filled, then moved: a failure at any step removes them all.
+    ppt.failing.add("slide.moveTo");
+    await expect(
+      call(tools, "add_slides", { afterSlide: 1, slides: [{ title: "A" }, { title: "B" }] })
+    ).rejects.toThrow(/refused/);
+    expect(describe()).toEqual(before);
+    ppt.failing.add("text");
+    await expect(call(tools, "add_slides", { slides: [{ title: "C" }] })).rejects.toThrow(
+      /refused/
+    );
+    expect(describe()).toEqual(before);
+
+    // A text box whose text cannot be written is not left empty on the slide.
+    await expect(call(tools, "add_text_box", { slideIndex: 1, text: "Note" })).rejects.toThrow(
+      /refused/
+    );
+    expect(describe()).toEqual(before);
   });
 
   it("places a text box where it is asked to", async () => {

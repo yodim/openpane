@@ -529,6 +529,13 @@ describe("Excel tools", () => {
     expect(() => create.parse({ address: "A1:B2", style: "Fancy" })).toThrow(
       /built-in table style/
     );
+    // Styles Excel does not have are refused before the table is created.
+    for (const style of ["TableStyleMedium29", "TableStyleLight0", "TableStyleDark12"]) {
+      expect(() => create.parse({ address: "A1:B2", style })).toThrow(/TableStyleMedium1 to 28/);
+    }
+    expect(create.parse({ address: "A1:B2", style: "TableStyleDark11" }).style).toBe(
+      "TableStyleDark11"
+    );
   });
 
   it("sorts a table or a range by named or lettered columns", async () => {
@@ -801,6 +808,54 @@ describe("Excel tools", () => {
     expect(sheet.conditionalFormats.at(-1)!.preset).toMatchObject({
       rule: { criterion: "UniqueValues" },
     });
+  });
+
+  it("leaves the workbook as it was when a write fails half way", async () => {
+    const excel = createFakeExcel();
+    const [sheet] = excel.sheets;
+    sheet.getRange("A1:B2").values = [
+      ["x", "y"],
+      [1, 2],
+    ];
+    sheet.getRange("D2").values = [[7]];
+    const { tools } = createExcelToolset(excel.run);
+
+    // set_formula writes the first cell before filling the range: that cell gets its value back.
+    excel.book.failing.add("range.formulasR1C1");
+    await expect(
+      call(tools, "set_formula", { address: "D2:D4", formula: "=B2*2" })
+    ).rejects.toThrow(/refused/);
+    expect(sheet.getRange("D2:D4").formulas).toEqual([[7], [""], [""]]);
+
+    // A chart that cannot be placed is not left behind, nor is a sheet that cannot be placed.
+    excel.book.failing.add("chart.setPosition");
+    await expect(call(tools, "add_chart", { address: "A1:B2" })).rejects.toThrow(/refused/);
+    expect(sheet.chartItems).toEqual([]);
+    excel.book.failing.add("sheet.position");
+    await expect(call(tools, "add_sheet", { name: "Summary", after: "Sheet1" })).rejects.toThrow(
+      /refused/
+    );
+    expect(excel.sheets.map((s) => s.name)).toEqual(["Sheet1", "Data"]);
+  });
+
+  it("keeps a range's conditional formats when Excel refuses a new rule", async () => {
+    const excel = createFakeExcel();
+    const [sheet] = excel.sheets;
+    const { tools } = createExcelToolset(excel.run);
+    await call(tools, "add_conditional_format", { address: "C2:C9", rule: "dataBar" });
+    excel.book.failing.add("conditionalFormat.formula");
+    for (const replace of [true, false]) {
+      await expect(
+        call(tools, "add_conditional_format", {
+          address: "C2:C9",
+          rule: "formula",
+          formula: "=C2>",
+          replace,
+        })
+      ).rejects.toThrow(/refused/);
+    }
+    // Neither the old rule lost nor a half-made new one left.
+    expect(sheet.conditionalFormats.map((f) => f.type)).toEqual(["DataBar"]);
   });
 
   it("refuses incomplete conditional format rules", () => {
