@@ -113,6 +113,7 @@ const TOOL_STATUS_LABEL: Record<"running" | ToolOutcome, string> = {
   ok: "done",
   error: "failed",
   rejected: "rejected by you",
+  outdated: "not applied, the file changed after you approved it",
 };
 
 export interface ChatViewProps {

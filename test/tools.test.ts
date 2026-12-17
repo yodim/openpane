@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { detectHost, withSupportedTools } from "../src/host/host";
-import { ToolArgumentError, defineTool, supportedTools } from "../src/tools/common";
+import { ToolArgumentError, defineTool, samePreview, supportedTools } from "../src/tools/common";
 import { createPowerPointToolset } from "../src/tools/powerpoint";
 import { createWordToolset } from "../src/tools/word";
 import { createFakePowerPoint } from "./fakes/powerpoint";
@@ -941,6 +941,7 @@ describe("PowerPoint tools", () => {
       target: 'Slide 2, shape "Content 2"',
       content: "Intro line\n- **Growth** up\n  - in EMEA\n1. First",
       current: "Revenue\nCosts",
+      basis: `slide s2, shape ${body.id}`,
     });
     expect(await set.execute(args)).toEqual({ replaced: 'Slide 2, shape "Content 2"' });
     const frame = ppt.frame(1, "Content 2");
@@ -988,6 +989,7 @@ describe("PowerPoint tools", () => {
       target: 'Slide 1, shape "Picture 2"',
       content: "",
       current: "(Image, no text)",
+      basis: "slide s1, shape pic",
     });
     await removeShape.execute(removeShape.parse({ slideIndex: 1, shapeId: "pic" }));
     expect(ppt.slides[0].shapeItems.map((s) => s.name)).toEqual(["Title 1"]);
@@ -998,6 +1000,7 @@ describe("PowerPoint tools", () => {
       target: "Slides 1 to 2",
       content: "",
       current: "Slide 1: Quarterly review\nSlide 2: Agenda | Revenue Costs",
+      basis: "slides s1, s2",
     });
     expect(await call(tools, "delete_slides", { from: 2 })).toEqual({
       deleted: "1 slide",
@@ -1098,7 +1101,10 @@ describe("PowerPoint tools", () => {
     const add = byName(tools, "add_slides");
     expect(add.parameters.properties).toHaveProperty("afterSlide");
     const args = add.parse({ afterSlide: 1, slides: [{ title: "A" }, { title: "B" }] });
-    expect((await add.preview!(args)).target).toBe("2 new slides after slide 1");
+    expect(await add.preview!(args)).toMatchObject({
+      target: "2 new slides after slide 1",
+      basis: "after slide s1",
+    });
     const result = (await add.execute(args)) as { slides: Array<{ slideIndex: number }> };
     expect(result.slides.map((slide) => slide.slideIndex)).toEqual([2, 3]);
     expect(ppt.slides.map((slide) => slide.shapeItems[0].textFrame.text)).toEqual([
@@ -1144,6 +1150,7 @@ describe("PowerPoint tools", () => {
       action: "Add text box",
       target: "Slide 1, at left 60, top 120 (600 × 200 pt)",
       content: "Note",
+      basis: "slide s1",
     });
     const result = (await call(tools, "add_text_box", {
       slideIndex: 1,
@@ -1161,6 +1168,20 @@ describe("PowerPoint tools", () => {
     expect(() => addTextBox.parse({ slideIndex: 0, text: "x" })).toThrow(ToolArgumentError);
     expect(() => addTextBox.parse({ slideIndex: 1, text: "  " })).toThrow(ToolArgumentError);
   });
+  it("tells a slide that moved from the one the user approved, even when the card reads the same", async () => {
+    const ppt = createFakePowerPoint();
+    const { tools } = createPowerPointToolset(ppt.run);
+    const addTextBox = byName(tools, "add_text_box");
+    const args = addTextBox.parse({ slideIndex: 1, text: "Note" });
+    const approved = await addTextBox.preview!(args);
+    await call(tools, "delete_slides", { from: 1 });
+    const now = await addTextBox.preview!(args);
+    expect(now.target).toBe(approved.target);
+    expect(now.content).toBe(approved.content);
+    expect(samePreview(now, approved)).toBe(false);
+    expect(samePreview(await addTextBox.preview!(args), now)).toBe(true);
+  });
+
   it("places a text box where it is asked to", async () => {
     const ppt = createFakePowerPoint();
     const { tools } = createPowerPointToolset(ppt.run);
@@ -1205,6 +1226,7 @@ describe("PowerPoint tools", () => {
       target: 'Slide 2, shape "Content 2"',
       content: "not underlined, 24 pt, centred",
       current: "Revenue grew\nCosts fell, revenue held",
+      basis: `slide s2, shape ${body.id}`,
     });
     await format.execute(whole);
     expect(body.textFrame.formatted("size", 24)).toEqual([

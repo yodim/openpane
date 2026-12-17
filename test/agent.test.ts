@@ -9,7 +9,7 @@ import {
 import { buildSystemPrompt, buildUserContent } from "../src/agent/prompt";
 import { createOpenAICompatibleProvider } from "../src/providers/openai";
 import type { ChatMessage } from "../src/providers/types";
-import { AnyToolSpec, defineTool, requireString } from "../src/tools/common";
+import { AnyToolSpec, ToolSpec, defineTool, requireString } from "../src/tools/common";
 import {
   BASE_URL,
   ScriptedReply,
@@ -51,6 +51,76 @@ function makeTools() {
     execute: writeExecute,
   });
   return { tools: [read, write] as AnyToolSpec[], readExecute, writeExecute };
+}
+
+/**
+ * A document of numbered lines and named tables. Like the real tools, previews read what they
+ * change, so they show what an earlier change of the same reply did to the document.
+ */
+function makeDocumentTools(initial: string[]) {
+  const lines = [...initial];
+  const tables = new Set<string>();
+  const sorted: string[] = [];
+  const write = <A>(spec: Pick<ToolSpec<A>, "name" | "parse" | "preview" | "execute">) =>
+    defineTool<A>({ ...spec, description: spec.name, parameters: { type: "object" }, kind: "write" });
+  const tools = [
+    write<{ after: number; text: string }>({
+      name: "insert_line",
+      parse: (raw) => ({ after: raw.after as number, text: requireString(raw, "text") }),
+      preview: ({ after, text }) => ({
+        action: "Insert line",
+        target: `After line ${after}: ${lines[after - 1]}`,
+        content: text,
+      }),
+      execute: async ({ after, text }) => {
+        lines.splice(after, 0, text);
+        return { ok: true };
+      },
+    }),
+    write<{ line: number }>({
+      name: "delete_line",
+      parse: (raw) => ({ line: raw.line as number }),
+      preview: ({ line }) => {
+        if (lines[line - 1] === undefined) throw new Error(`There is no line ${line}.`);
+        return { action: "Delete line", target: `Line ${line}`, content: "", current: lines[line - 1] };
+      },
+      execute: async ({ line }) => {
+        lines.splice(line - 1, 1);
+        return { ok: true };
+      },
+    }),
+    write<{ name: string }>({
+      name: "create_table",
+      parse: (raw) => ({ name: requireString(raw, "name") }),
+      preview: ({ name }) => ({ action: "Create table", target: name, content: "" }),
+      execute: async ({ name }) => {
+        tables.add(name);
+        return { ok: true };
+      },
+    }),
+    write<{ name: string }>({
+      name: "sort_table",
+      parse: (raw) => ({ name: requireString(raw, "name") }),
+      preview: ({ name }) => {
+        if (!tables.has(name)) throw new Error(`There is no table named ${name}.`);
+        return { action: "Sort table", target: name, content: "By the first column" };
+      },
+      execute: async ({ name }) => {
+        sorted.push(name);
+        return { ok: true };
+      },
+    }),
+  ] as AnyToolSpec[];
+  return { tools, lines, tables, sorted };
+}
+
+function toolStatuses(messages: ChatMessage[]): string[] {
+  return messages
+    .filter((m): m is Extract<ChatMessage, { role: "tool" }> => m.role === "tool")
+    .map((m) => {
+      const value = JSON.parse(m.content);
+      return value.status ?? (value.error ? "error" : "ok");
+    });
 }
 
 const history: ChatMessage[] = [
@@ -256,6 +326,131 @@ describe("runAgent", () => {
     expect(outcomes).toEqual(["rejected", "rejected", "ok"]);
   });
 
+  it("manual mode: refuses an approved change whose target an earlier change of the reply moved", async () => {
+    const { provider } = setup([
+      toolCallReply([
+        { id: "w1", name: "insert_line", args: { after: 1, text: "new" } },
+        { id: "w2", name: "delete_line", args: { line: 3 } },
+      ]),
+      textReply("Done."),
+    ]);
+    const doc = makeDocumentTools(["a", "b", "c", "d"]);
+    const confirm = vi.fn(async (_requests: ConfirmationRequest[]) => true);
+    const outcomes: string[] = [];
+    const result = await runAgent(history, {
+      provider,
+      model: "m",
+      tools: doc.tools,
+      useTools: true,
+      confirm,
+      onEvent: (event) => {
+        if (event.type === "tool_end") outcomes.push(event.outcome);
+      },
+    });
+
+    // The card showed line 3 as "c"; after the insertion, line 3 is "b": it stays.
+    expect(confirm.mock.calls[0][0][1].preview.current).toBe("c");
+    expect(doc.lines).toEqual(["a", "new", "b", "c", "d"]);
+    expect(outcomes).toEqual(["ok", "outdated"]);
+    expect(toolStatuses(result.messages)).toEqual(["ok", "not_applied"]);
+  });
+
+  it("manual mode: runs approved changes whose target did not move", async () => {
+    const { provider } = setup([
+      toolCallReply([
+        { id: "w1", name: "delete_line", args: { line: 3 } },
+        { id: "w2", name: "insert_line", args: { after: 1, text: "new" } },
+      ]),
+      textReply("Done."),
+    ]);
+    const doc = makeDocumentTools(["a", "b", "c", "d"]);
+    const result = await runAgent(history, {
+      provider,
+      model: "m",
+      tools: doc.tools,
+      useTools: true,
+      confirm: async () => true,
+    });
+    expect(doc.lines).toEqual(["a", "new", "b", "d"]);
+    expect(toolStatuses(result.messages)).toEqual(["ok", "ok"]);
+  });
+
+  it("manual mode: refuses an approved change that the user's own edit altered", async () => {
+    const { provider } = setup([
+      toolCallReply([{ id: "w1", name: "delete_line", args: { line: 1 } }]),
+      textReply("Done."),
+    ]);
+    const doc = makeDocumentTools(["a", "b"]);
+    const result = await runAgent(history, {
+      provider,
+      model: "m",
+      tools: doc.tools,
+      useTools: true,
+      confirm: async () => {
+        doc.lines[0] = "typed while the card was open";
+        return true;
+      },
+    });
+    expect(doc.lines).toEqual(["typed while the card was open", "b"]);
+    expect(toolStatuses(result.messages)).toEqual(["not_applied"]);
+  });
+
+  it("manual mode: asks about changes that need an earlier change of the reply once it has run", async () => {
+    const { provider } = setup([
+      toolCallReply([
+        { id: "c1", name: "create_table", args: { name: "Sales" } },
+        { id: "s1", name: "sort_table", args: { name: "Sales" } },
+        { id: "s2", name: "sort_table", args: { name: "Sales" } },
+      ]),
+      textReply("Done."),
+    ]);
+    const doc = makeDocumentTools([]);
+    const seen: string[][] = [];
+    const confirm = vi.fn(async (requests: ConfirmationRequest[]) => {
+      seen.push(requests.map((request) => request.call.id));
+      return true;
+    });
+    const result = await runAgent(history, {
+      provider,
+      model: "m",
+      tools: doc.tools,
+      useTools: true,
+      confirm,
+    });
+
+    // The sorts cannot be previewed before the table exists: they get a card of their own after.
+    expect(seen).toEqual([["c1"], ["s1", "s2"]]);
+    expect(doc.sorted).toEqual(["Sales", "Sales"]);
+    expect(toolStatuses(result.messages)).toEqual(["ok", "ok", "ok"]);
+  });
+
+  it("manual mode: a rejection refuses only the changes on its card", async () => {
+    const { provider } = setup([
+      toolCallReply([
+        { id: "c1", name: "create_table", args: { name: "Sales" } },
+        { id: "s1", name: "sort_table", args: { name: "Sales" } },
+      ]),
+      textReply("OK."),
+    ]);
+    const doc = makeDocumentTools([]);
+    const confirm = vi.fn(async (_requests: ConfirmationRequest[]) => false);
+    const result = await runAgent(history, {
+      provider,
+      model: "m",
+      tools: doc.tools,
+      useTools: true,
+      confirm,
+    });
+
+    expect(confirm).toHaveBeenCalledTimes(1);
+    expect(doc.tables.size).toBe(0);
+    expect(toolStatuses(result.messages)).toEqual(["rejected", "error"]);
+    const sortResult = result.messages[2] as Extract<ChatMessage, { role: "tool" }>;
+    expect(JSON.parse(sortResult.content).error).toMatch(
+      /Could not prepare the change: There is no table named Sales/
+    );
+  });
+
   it("auto mode: applies changes without asking", async () => {
     const { provider } = setup([
       toolCallReply([{ id: "w1", name: "write_cell", args: { address: "A1", text: "one" } }]),
@@ -397,6 +592,7 @@ describe("prompt", () => {
     const manual = buildSystemPrompt("Word", true, [], "manual");
     expect(manual).toContain("accepts or rejects them before anything is written");
     expect(manual).toContain("Make all the changes of a task in one reply");
+    expect(manual).toContain("checked against what the user approved");
     expect(buildSystemPrompt("Word", true)).toBe(manual);
     const auto = buildSystemPrompt("Word", true, [], "auto");
     expect(auto).toContain("applied as soon as you make them");

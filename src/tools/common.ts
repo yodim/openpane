@@ -23,6 +23,18 @@ export interface ToolPreview {
   current?: string;
   /** Optional note, such as how many places a change touches. */
   note?: string;
+  /**
+   * What the change applies to that the card does not show, such as slide ids, which stay the same
+   * when slides move. Never displayed; checked with the rest of the preview before the write runs.
+   */
+  basis?: string;
+}
+
+const PREVIEW_FIELDS = ["action", "target", "content", "current", "note", "basis"] as const;
+
+/** True when two previews describe the same change. */
+export function samePreview(a: ToolPreview, b: ToolPreview): boolean {
+  return PREVIEW_FIELDS.every((field) => a[field] === b[field]);
 }
 
 export interface ToolSpec<A = Record<string, unknown>> {

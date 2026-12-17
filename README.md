@@ -11,7 +11,7 @@ hosted provider. You bring the endpoint and the key; OpenPane ships with neither
 
 - Streaming chat with a Stop button, a model picker filled from `GET {baseUrl}/models`, and a "Use selection" toggle.
 - The model can read and change the open file through tools. Two approval modes, chosen with the **Manual** and **Auto-accept** buttons under the message box (hover over them for a reminder):
-  - **Manual** (default): the changes of each model reply are shown together in a card, in full, and nothing is written until you accept them. Every reply with changes asks again; rejecting refuses only that reply's changes.
+  - **Manual** (default): the changes of each model reply are shown together in a card, in full, and nothing is written until you accept them. Every reply with changes asks again, and rejecting refuses only the changes on that card. Just before each accepted change is written, OpenPane previews it again and skips it if it no longer matches the card, for example because an earlier change of the same reply moved the paragraph it targets, or because you edited the file in the meantime. A change that acts on something the same reply creates, such as sorting a new table, gets a card of its own once that thing exists.
   - **Auto-accept**: changes are applied without asking. Use Undo in Office to revert them.
 - In Word, **Track OpenPane's changes** records each change OpenPane makes as a tracked change, which you accept or reject in the Review tab. Your own Track Changes setting stays as it is. With auto-accept, it lets you review everything afterwards. Needs WordApi 1.4.
 - No backend: the task pane calls your endpoint directly. No telemetry.
@@ -200,7 +200,8 @@ error (authentication, network or CORS, mixed content). The service list lives i
 - The key stays in memory unless you tick "Remember the API key on this device". It is then kept in the
   browser storage of the origin the task pane is served from.
 - Document content is treated as untrusted data: it is sent in user messages or tool results, never in
-  the system prompt. In manual mode, nothing in the file changes until you accept. Auto-accept removes
+  the system prompt. In manual mode, nothing in the file changes until you accept, and a change is
+  written only if it still matches what you accepted. Auto-accept removes
   that check, so text in the document could lead the model to make changes you did not ask for. In
   Word, tracking OpenPane's changes keeps a record of each of them for review.
 - Model output is rendered as Markdown with raw HTML disabled.

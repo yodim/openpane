@@ -32,7 +32,11 @@ Keep commits small and focused, with messages in English that follow
 - Each tool is declared once: name, description, JSON schema for its arguments,
   `kind: "read" | "write"` and an `execute` function. A write tool also has a `preview` that shows
   what will change. In manual approval mode, writes run only after the user accepts the preview;
-  the agent loop handles this, so tools never ask on their own.
+  the agent loop handles this, so tools never ask on their own. Just before a write runs, the loop
+  calls `preview` again and refuses the write if the result differs from what the user accepted.
+  A preview must therefore depend only on what the change touches (no count of the whole document,
+  no time), and must identify its target in a way that changes when the target moves: by its text,
+  or by a hidden `basis` such as slide ids.
 - Document content is untrusted input. It goes into user messages or tool results, never into the
   system prompt.
 - No third-party scripts, CDNs or telemetry. Requests go only to the configured base URL.

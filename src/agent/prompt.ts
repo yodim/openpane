@@ -52,7 +52,7 @@ export function buildSystemPrompt(
     lines.push(
       `You can use tools to read and change the ${hostName} file. Read before you write when you need context.`,
       approval === "manual"
-        ? "The changes of each of your replies are shown to the user, who accepts or rejects them before anything is written. Make all the changes of a task in one reply, with every tool call together, so the user reviews the whole change at once: do not spread one piece of writing over several replies. If a change is rejected, do not retry it unless asked."
+        ? "The changes of each of your replies are shown to the user, who accepts or rejects them before anything is written. Make all the changes of a task in one reply, with every tool call together, so the user reviews the whole change at once: do not spread one piece of writing over several replies. Just before each change runs, it is checked against what the user approved, and refused if an earlier change of the same reply moved or altered its target: order the changes so that none shifts the target of a later one. If a change is rejected, do not retry it unless asked."
         : "Your changes are applied as soon as you make them, without asking the user, so make only the changes the request calls for."
     );
     for (const guidance of TOOL_GUIDANCE) {

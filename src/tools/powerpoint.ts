@@ -438,7 +438,7 @@ async function loadShape(
   context: PowerPoint.RequestContext,
   slideIndex: number,
   shapeId: string
-): Promise<{ shape: PowerPoint.Shape; label: string }> {
+): Promise<{ shape: PowerPoint.Shape; label: string; basis: string }> {
   const slide = pickSlide(await loadSlides(context), slideIndex);
   const shape = slide.shapes.getItemOrNullObject(shapeId);
   shape.load("id,name,type");
@@ -448,7 +448,11 @@ async function loadShape(
       `Slide ${slideIndex} has no shape with id "${shapeId}". Call read_slide to get the shape ids.`
     );
   }
-  return { shape, label: `Slide ${slideIndex}, shape "${shape.name}"` };
+  return {
+    shape,
+    label: `Slide ${slideIndex}, shape "${shape.name}"`,
+    basis: `slide ${slide.id}, shape ${shape.id}`,
+  };
 }
 
 async function shapeText(
@@ -470,6 +474,11 @@ async function slideTexts(
   return shapes.items
     .map((shape, index) => ({ name: shape.name, text: texts[index] ?? "" }))
     .filter((shape) => shape.text.trim() !== "");
+}
+
+/** Slide ids stay the same when slides move: previews use them to tell whether a slide moved. */
+function slideIds(slides: PowerPoint.Slide[]): string {
+  return slides.map((slide) => slide.id).join(", ");
 }
 
 function slideSummary(texts: Array<{ text: string }>): string {
@@ -606,8 +615,8 @@ function parseShapeTextTarget(raw: Record<string, unknown>): ShapeTextTarget {
 async function resolveShapeText(
   context: PowerPoint.RequestContext,
   target: ShapeTextTarget
-): Promise<{ ranges: PowerPoint.TextRange[]; label: string; text: string }> {
-  const { shape, label } = await loadShape(context, target.slideIndex, target.shapeId);
+): Promise<{ ranges: PowerPoint.TextRange[]; label: string; text: string; basis: string }> {
+  const { shape, label, basis } = await loadShape(context, target.slideIndex, target.shapeId);
   let range: PowerPoint.TextRange;
   try {
     range = shape.textFrame.textRange;
@@ -617,7 +626,7 @@ async function resolveShapeText(
     throw new Error(`${label} cannot hold text.`);
   }
   const text = range.text;
-  if (target.find === undefined) return { ranges: [range], label, text: plainText(text) };
+  if (target.find === undefined) return { ranges: [range], label, text: plainText(text), basis };
   const matches = findMatches(text, target.find, target);
   if (matches.length === 0) throw new Error(`${label} does not contain "${target.find}".`);
   let picked = matches;
@@ -636,6 +645,7 @@ async function resolveShapeText(
     ranges: picked.map((match) => range.getSubstring(match.start, match.end - match.start)),
     label: `${label}, "${target.find}"${where}`,
     text: target.find,
+    basis,
   };
 }
 
@@ -794,7 +804,7 @@ export function createPowerPointTools(
     }),
     preview: ({ slideIndex, shapeId, text }) =>
       run(async (context) => {
-        const { shape, label } = await loadShape(context, slideIndex, shapeId);
+        const { shape, label, basis } = await loadShape(context, slideIndex, shapeId);
         const current = await shapeText(context, shape);
         if (current === undefined) throw new Error(`${label} cannot hold text.`);
         return {
@@ -802,6 +812,7 @@ export function createPowerPointTools(
           target: label,
           content: clip(text),
           ...(current.trim() === "" ? {} : { current: clip(current, 1000) }),
+          basis,
         };
       }),
     execute: ({ slideIndex, shapeId, paragraphs }) =>
@@ -830,7 +841,7 @@ export function createPowerPointTools(
     }),
     preview: ({ slideIndex, shapeId }) =>
       run(async (context) => {
-        const { shape, label } = await loadShape(context, slideIndex, shapeId);
+        const { shape, label, basis } = await loadShape(context, slideIndex, shapeId);
         const text = await shapeText(context, shape);
         return {
           action: "Delete shape",
@@ -838,6 +849,7 @@ export function createPowerPointTools(
           content: "",
           current:
             text && text.trim() !== "" ? clip(text, 1000) : `(${String(shape.type)}, no text)`,
+          basis,
         };
       }),
     execute: ({ slideIndex, shapeId }) =>
@@ -887,6 +899,7 @@ export function createPowerPointTools(
           target: from === to ? `Slide ${from}` : `Slides ${from} to ${to}`,
           content: "",
           current: clip(lines.join("\n"), 1000),
+          basis: `slides ${slideIds(slides.slice(from - 1, to))}`,
         };
       }),
     execute: ({ from, to }) =>
@@ -932,11 +945,16 @@ export function createPowerPointTools(
         box: parseBoxGeometry(raw),
       };
     },
-    preview: ({ slideIndex, text, box }) => ({
-      action: "Add text box",
-      target: `Slide ${slideIndex}, at left ${box.left}, top ${box.top} (${box.width} × ${box.height} pt)`,
-      content: clip(text),
-    }),
+    preview: ({ slideIndex, text, box }) =>
+      run(async (context) => {
+        const slide = pickSlide(await loadSlides(context), slideIndex);
+        return {
+          action: "Add text box",
+          target: `Slide ${slideIndex}, at left ${box.left}, top ${box.top} (${box.width} × ${box.height} pt)`,
+          content: clip(text),
+          basis: `slide ${slide.id}`,
+        };
+      }),
     execute: ({ slideIndex, paragraphs, box }) =>
       run(async (context) => {
         const slide = pickSlide(await loadSlides(context), slideIndex);
@@ -986,12 +1004,13 @@ export function createPowerPointTools(
     parse: (raw) => ({ target: parseShapeTextTarget(raw), format: parseShapeTextFormat(raw) }),
     preview: ({ target, format }) =>
       run(async (context) => {
-        const { label, text } = await resolveShapeText(context, target);
+        const { label, text, basis } = await resolveShapeText(context, target);
         return {
           action: "Format text",
           target: label,
           content: describeShapeFormat(format),
           ...(target.find === undefined && text.trim() !== "" ? { current: clip(text, 1000) } : {}),
+          basis,
         };
       }),
     execute: ({ target, format }) =>
@@ -1083,6 +1102,10 @@ export function createPowerPointTools(
           return [heading, slide.title.trim(), slide.body.trim()].filter(Boolean).join("\n");
         });
         const count = plural(slides.length, "new slide");
+        const anchor =
+          afterSlide === undefined || afterSlide === 0
+            ? undefined
+            : pickSlide(await loadSlides(context), afterSlide);
         return {
           action: slides.length === 1 ? "Add slide" : "Add slides",
           target:
@@ -1092,6 +1115,7 @@ export function createPowerPointTools(
                 ? `${count} at the beginning of the presentation`
                 : `${count} after slide ${afterSlide}`,
           content: clip(blocks.join("\n\n")),
+          ...(anchor ? { basis: `after slide ${anchor.id}` } : {}),
         };
       }),
     execute: ({ slides: specs, afterSlide }) =>
