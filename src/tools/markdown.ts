@@ -295,6 +295,7 @@ const ESCAPABLE = /[\\`*_{}[\]()#+\-.!|~<>]/;
 /** Splits inline Markdown into runs. Unmatched markers stay as literal text. */
 export function parseInline(text: string, format: Omit<TextRun, "text"> = {}): TextRun[] {
   const runs: TextRun[] = [];
+  const closers: CloserMemo = new Map();
   let buffer = "";
   const flush = () => {
     if (buffer !== "") runs.push({ ...format, text: buffer });
@@ -353,7 +354,7 @@ export function parseInline(text: string, format: Omit<TextRun, "text"> = {}): T
       const length = runLength(text, i, char);
       const size = char === "~" ? 2 : Math.min(length, 3);
       if ((char !== "~" || length === 2) && isOpener(text, i, length, char)) {
-        const close = findEmphasisClose(text, i + length, char, size);
+        const close = findEmphasisClose(text, i + length, char, size, closers);
         if (close !== -1) {
           buffer += char.repeat(length - size); // markers beyond three stay literal
           flush();
@@ -408,8 +409,26 @@ function isCloser(text: string, at: number, length: number, char: string): boole
   return !(char === "_" && isWordChar(text[at + length]));
 }
 
-/** Finds the closing marker for an opener of `size` characters, skipping nested pairs. */
-function findEmphasisClose(text: string, from: number, char: string, size: number): number {
+/** Results of findEmphasisClose for one text, keyed by marker, position and opener size. */
+type CloserMemo = Map<string, number>;
+
+/**
+ * Finds the closing marker for an opener of `size` characters, skipping nested pairs.
+ *
+ * Where the search ends depends only on the position it has reached, so every marker it passes is
+ * remembered with the result. Without that, each opener that never closes searches the rest of the
+ * text again for every opener after it, and a line such as "*.txt, *.csv, …" takes time that
+ * doubles with each marker.
+ */
+function findEmphasisClose(
+  text: string,
+  from: number,
+  char: string,
+  size: number,
+  memo: CloserMemo
+): number {
+  const passed: string[] = [];
+  let result = -1;
   let i = from;
   while (i < text.length) {
     const current = text[i];
@@ -427,12 +446,22 @@ function findEmphasisClose(text: string, from: number, char: string, size: numbe
       i += 1;
       continue;
     }
+    const key = `${char}${i}:${size}`;
+    const known = memo.get(key);
+    if (known !== undefined) {
+      result = known;
+      break;
+    }
+    passed.push(key);
     const length = runLength(text, i, char);
-    if (isCloser(text, i, length, char) && length >= size) return i;
+    if (isCloser(text, i, length, char) && length >= size) {
+      result = i;
+      break;
+    }
     if (isOpener(text, i, length, char) && !isCloser(text, i, length, char)) {
       // A nested opener: skip past its own closer.
       const nestedSize = char === "~" ? 2 : Math.min(length, 3);
-      const nested = findEmphasisClose(text, i + nestedSize, char, nestedSize);
+      const nested = findEmphasisClose(text, i + nestedSize, char, nestedSize, memo);
       if (nested !== -1) {
         i = nested + nestedSize;
         continue;
@@ -440,7 +469,8 @@ function findEmphasisClose(text: string, from: number, char: string, size: numbe
     }
     i += length;
   }
-  return -1;
+  for (const key of passed) memo.set(key, result);
+  return result;
 }
 
 function matchLink(

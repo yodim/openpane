@@ -39,6 +39,19 @@ describe("inline Markdown", () => {
     expect(parseInline("<b>html</b>")).toEqual([{ text: "<b>html</b>" }]);
   });
 
+  it("parses a line full of markers that never close without slowing down", () => {
+    // Each unclosed opener used to search the rest of the line again: 40 of them never finished.
+    const globs = Array.from({ length: 40 }, (_, i) => `*.ext${i}`).join(", ");
+    expect(parseInline(`Supported: ${globs}`)).toEqual([{ text: `Supported: ${globs}` }]);
+    const names = Array.from({ length: 40 }, (_, i) => `_n${i}`).join(" ");
+    expect(parseInline(`${names} and _this_`)).toEqual([
+      { text: `${names} and ` },
+      { text: "this", italic: true },
+    ]);
+    const many = "*a ".repeat(3000);
+    expect(parseInline(many)).toEqual([{ text: many }]);
+  });
+
   it("keeps web and mail links and drops other targets", () => {
     expect(parseInline("See [the **docs**](https://example.com/a_(b)) now")).toEqual([
       { text: "See " },
