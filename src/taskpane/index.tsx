@@ -14,6 +14,7 @@ const root = rootElement ? createRoot(rootElement) : undefined;
 Office.onReady(async (info) => {
   const runtime = await loadRuntimeConfig((url, init) => fetch(url, init));
   const store = new SettingsStore(browserStorage());
+  store.forgetApproval();
   const toolset = toolsetForHost(detectHost(info.host));
   root?.render(
     <FluentProvider theme={webLightTheme}>

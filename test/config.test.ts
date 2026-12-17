@@ -44,7 +44,12 @@ describe("loadRuntimeConfig", () => {
 
   it("loads an unlocked profile that the user can override", async () => {
     const body = JSON.stringify({
-      defaultProfile: { name: "Team", baseUrl: "https://gw.example.test/v1/", defaultModel: "alias-a", locked: false },
+      defaultProfile: {
+        name: "Team",
+        baseUrl: "https://gw.example.test/v1/",
+        defaultModel: "alias-a",
+        locked: false,
+      },
     });
     const config = await loadRuntimeConfig(fetchReturning(200, body));
     expect(config.defaultProfile).toEqual({
@@ -65,14 +70,23 @@ describe("loadRuntimeConfig", () => {
       token: "t",
       remember: true,
     });
-    expect(overridden).toMatchObject({ baseUrl: "https://other.example.test/v1", model: "alias-b", token: "t" });
+    expect(overridden).toMatchObject({
+      baseUrl: "https://other.example.test/v1",
+      model: "alias-b",
+      token: "t",
+    });
   });
 
   it("forces the base URL of a locked profile", async () => {
-    const body = JSON.stringify({ defaultProfile: { name: "Locked", baseUrl: "https://gw.example.test/v1", locked: true } });
+    const body = JSON.stringify({
+      defaultProfile: { name: "Locked", baseUrl: "https://gw.example.test/v1", locked: true },
+    });
     const config = await loadRuntimeConfig(fetchReturning(200, body));
     expect(config.defaultProfile?.locked).toBe(true);
-    const settings = resolveSettings(config, { baseUrl: "https://elsewhere.test/v1", remember: false });
+    const settings = resolveSettings(config, {
+      baseUrl: "https://elsewhere.test/v1",
+      remember: false,
+    });
     expect(settings.baseUrl).toBe("https://gw.example.test/v1");
     expect(settings.baseUrlLocked).toBe(true);
     expect(settings.profileName).toBe("Locked");
@@ -80,13 +94,19 @@ describe("loadRuntimeConfig", () => {
 
   it("ignores a profile that contains a token or an invalid URL, with a warning", async () => {
     const withToken = await loadRuntimeConfig(
-      fetchReturning(200, JSON.stringify({ defaultProfile: { baseUrl: "https://gw.test/v1", token: "x" } }))
+      fetchReturning(
+        200,
+        JSON.stringify({ defaultProfile: { baseUrl: "https://gw.test/v1", token: "x" } })
+      )
     );
     expect(withToken.defaultProfile).toBeNull();
     expect(withToken.warnings[0]).toMatch(/token/);
 
     const insecure = await loadRuntimeConfig(
-      fetchReturning(200, JSON.stringify({ defaultProfile: { baseUrl: "http://10.0.0.1:4000/v1" } }))
+      fetchReturning(
+        200,
+        JSON.stringify({ defaultProfile: { baseUrl: "http://10.0.0.1:4000/v1" } })
+      )
     );
     expect(insecure.defaultProfile).toBeNull();
     expect(insecure.warnings[0]).toMatch(/http:\/\//);
@@ -99,7 +119,10 @@ describe("loadRuntimeConfig", () => {
 
 describe("validateBaseUrl", () => {
   it("accepts https and normalises trailing slashes", () => {
-    expect(validateBaseUrl(" https://gw.example.test/v1/ ")).toEqual({ ok: true, url: "https://gw.example.test/v1" });
+    expect(validateBaseUrl(" https://gw.example.test/v1/ ")).toEqual({
+      ok: true,
+      url: "https://gw.example.test/v1",
+    });
   });
 
   it("accepts http on localhost and loopback", () => {
@@ -109,7 +132,11 @@ describe("validateBaseUrl", () => {
   });
 
   it("refuses http on any other host with an explanation", () => {
-    for (const url of ["http://10.0.0.5:4000/v1", "http://gateway.lan/v1", "http://localhost.evil.test/v1"]) {
+    for (const url of [
+      "http://10.0.0.5:4000/v1",
+      "http://gateway.lan/v1",
+      "http://localhost.evil.test/v1",
+    ]) {
       expect(validateBaseUrl(url)).toEqual({ ok: false, error: HTTP_REFUSED_MESSAGE });
     }
     expect(HTTP_REFUSED_MESSAGE).toMatch(/mixed content/);
@@ -129,15 +156,28 @@ describe("SettingsStore", () => {
     const store = new SettingsStore(storage);
     store.save({ baseUrl: "https://gw.test/v1", model: "m1", token: "secret", remember: false });
     expect([...storage.data.values()]).not.toContain("secret");
-    expect(store.load()).toEqual({ baseUrl: "https://gw.test/v1", model: "m1", token: "secret", remember: false });
+    expect(store.load()).toEqual({
+      baseUrl: "https://gw.test/v1",
+      model: "m1",
+      token: "secret",
+      remember: false,
+    });
     expect(new SettingsStore(storage).load().token).toBeUndefined();
   });
 
   it("persists the token when 'remember' is on and removes it when turned off", () => {
     const storage = new MemoryStorage();
-    new SettingsStore(storage).save({ baseUrl: "https://gw.test/v1", token: "secret", remember: true });
+    new SettingsStore(storage).save({
+      baseUrl: "https://gw.test/v1",
+      token: "secret",
+      remember: true,
+    });
     expect(new SettingsStore(storage).load()).toMatchObject({ token: "secret", remember: true });
-    new SettingsStore(storage).save({ baseUrl: "https://gw.test/v1", token: "secret", remember: false });
+    new SettingsStore(storage).save({
+      baseUrl: "https://gw.test/v1",
+      token: "secret",
+      remember: false,
+    });
     expect([...storage.data.values()]).not.toContain("secret");
   });
 
@@ -151,14 +191,14 @@ describe("SettingsStore", () => {
     expect(memoryOnly.load().token).toBe("t");
   });
 
-  it("defaults to manual approval and remembers auto-accept", () => {
+  it("removes the auto-accept choice that earlier versions kept on the device", () => {
     const storage = new MemoryStorage();
-    expect(new SettingsStore(storage).loadApproval()).toBe("manual");
-    new SettingsStore(storage).saveApproval("auto");
-    expect(new SettingsStore(storage).loadApproval()).toBe("auto");
-    new SettingsStore(storage).saveApproval("manual");
-    expect(new SettingsStore(storage).loadApproval()).toBe("manual");
-    expect(new SettingsStore(null).loadApproval()).toBe("manual");
+    storage.setItem("openpane:approval", "auto");
+    storage.setItem("openpane:model", "alias-c");
+    new SettingsStore(storage).forgetApproval();
+    expect(storage.getItem("openpane:approval")).toBeNull();
+    expect(storage.getItem("openpane:model")).toBe("alias-c");
+    expect(() => new SettingsStore(null).forgetApproval()).not.toThrow();
   });
 
   it("keeps tracked changes off by default and remembers the choice", () => {

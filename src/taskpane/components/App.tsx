@@ -23,7 +23,8 @@ export default function App({ runtime, store, toolset }: AppProps) {
   );
   const [models, setModels] = React.useState<string[]>([]);
   const [modelsError, setModelsError] = React.useState<string | null>(null);
-  const [approval, setApproval] = React.useState<ApprovalMode>(() => store.loadApproval());
+  // Not stored: Auto-accept lasts until this task pane closes.
+  const [approval, setApproval] = React.useState<ApprovalMode>("manual");
   const [trackChanges, setTrackChanges] = React.useState<boolean>(() => store.loadTrackChanges());
 
   React.useEffect(() => {
@@ -58,11 +59,6 @@ export default function App({ runtime, store, toolset }: AppProps) {
   function changeModel(model: string) {
     setSettings((current) => ({ ...current, model }));
     store.saveModel(model);
-  }
-
-  function changeApproval(mode: ApprovalMode) {
-    setApproval(mode);
-    store.saveApproval(mode);
   }
 
   function changeTrackChanges(enabled: boolean) {
@@ -102,7 +98,7 @@ export default function App({ runtime, store, toolset }: AppProps) {
       modelsError={modelsError}
       toolset={toolset}
       approval={approval}
-      onApprovalChange={changeApproval}
+      onApprovalChange={setApproval}
       trackChanges={trackChanges}
       onTrackChangesChange={changeTrackChanges}
       onModelChange={changeModel}

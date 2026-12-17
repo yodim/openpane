@@ -33,7 +33,7 @@ const APPROVAL_MODES: Array<{ value: ApprovalMode; label: string; help: string }
   {
     value: "auto",
     label: "Auto-accept",
-    help: "OpenPane applies its changes without asking. Use Undo in Office to revert them.",
+    help: "OpenPane applies its changes without asking, until you close this pane. Use Undo in Office to revert them.",
   },
 ];
 

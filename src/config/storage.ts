@@ -1,5 +1,4 @@
 /* global globalThis */
-import type { ApprovalMode } from "../agent/loop";
 
 /** Minimal key-value interface implemented by window.localStorage. */
 export interface KeyValueStorage {
@@ -21,6 +20,7 @@ const KEYS = {
   model: `${PREFIX}model`,
   token: `${PREFIX}token`,
   remember: `${PREFIX}remember`,
+  /** Where versions up to 1.2.0 kept the approval mode; now only removed. */
   approval: `${PREFIX}approval`,
   trackChanges: `${PREFIX}trackChanges`,
 };
@@ -71,13 +71,13 @@ export class SettingsStore {
     this.set(KEYS.model, model);
   }
 
-  /** How changes are approved; "manual" unless the user chose "auto". */
-  loadApproval(): ApprovalMode {
-    return this.get(KEYS.approval) === "auto" ? "auto" : "manual";
-  }
-
-  saveApproval(mode: ApprovalMode): void {
-    this.set(KEYS.approval, mode === "auto" ? "auto" : undefined);
+  /**
+   * Removes the approval mode that versions up to 1.2.0 kept on the device. Auto-accept is no
+   * longer stored: it lasts as long as the task pane where the user chose it, and every task pane
+   * starts in Manual, so that a choice made for one document does not carry over to the next.
+   */
+  forgetApproval(): void {
+    this.set(KEYS.approval, undefined);
   }
 
   /** Whether OpenPane's changes are recorded as tracked changes (Word); off by default. */
