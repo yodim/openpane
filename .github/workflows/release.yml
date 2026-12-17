@@ -2,7 +2,8 @@
 # - builds the task pane and deploys it to this repository's GitHub Pages site;
 # - generates the "public" manifest pointing to that site, serves it at <pages URL>/manifest.xml
 #   and attaches it to the release;
-# - generates the Windows installer scripts for that manifest and attaches them too.
+# - generates the Windows installer scripts for that manifest and attaches them too;
+# - adds the landing page (index.html) that links to those files.
 # The Pages URL comes from the repository settings, so forks publish to their own site.
 # Requires Settings > Pages > Source: "GitHub Actions".
 name: Release
@@ -57,6 +58,12 @@ jobs:
         env:
           PAGES_URL: ${{ steps.pages.outputs.base_url }}
         run: npm run installer:windows -- "${PAGES_URL%/}/manifest.xml" --out dist
+
+      - name: Generate the landing page
+        env:
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
+          REPOSITORY_URL: ${{ github.server_url }}/${{ github.repository }}
+        run: npm run site -- "$PAGES_URL" "$REPOSITORY_URL" --out dist
 
       - name: Attach the manifest and installer scripts to the release
         if: github.event_name == 'release'

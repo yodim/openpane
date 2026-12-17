@@ -56,5 +56,5 @@ One-time setup on GitHub: **Settings > Pages > Source: GitHub Actions**.
    run `npm install --package-lock-only`, then commit and push.
 2. Publish a GitHub release whose tag is `v` followed by that version, for example `v1.0.0`.
 3. The Release workflow checks that the tag matches `package.json`, runs the tests, deploys the task
-   pane to GitHub Pages and attaches the public `manifest.xml` and the Windows installer scripts
+   pane and its landing page to GitHub Pages and attaches the public `manifest.xml` and the Windows installer scripts
    (`Install-OpenPane.cmd`, `Uninstall-OpenPane.cmd`) to the release.

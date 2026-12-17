@@ -221,6 +221,7 @@ To report a vulnerability, see [SECURITY.md](SECURITY.md).
 | `npm run config:dev` | Writes `public/config.json` from `.env.local` |
 | `npm run manifest` | Generates a manifest for a target |
 | `npm run installer:windows` | Generates the Windows install and uninstall scripts for a hosted manifest URL |
+| `npm run site` | Generates the landing page of the hosted version (run by the Release workflow, not part of the build) |
 
 ## Project layout
 
@@ -236,6 +237,7 @@ manifests/    manifest template and generator
 assets/       add-in icons (16 to 128 px) used by the manifest
 design/logo/  logo sources: mark, small mark and horizontal logo (SVG), icon exports
 installers/   Windows install and uninstall script templates and generator
+site/         landing page of the hosted version and its generator
 test/         unit tests, mock gateway and Office fakes
 ```
 

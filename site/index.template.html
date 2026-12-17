@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; img-src 'self'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'"
+    />
+    <title>OpenPane, an AI assistant for Word, Excel and PowerPoint</title>
+    <meta
+      name="description"
+      content="Open-source AI assistant for Word, Excel and PowerPoint that works with any OpenAI-compatible endpoint."
+    />
+    <link rel="icon" type="image/png" href="assets/icon-32.png" />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --text: #1c1b1f;
+        --muted: #5f5c66;
+        --rule: #e4e1da;
+        --bg: #ffffff;
+        --link: #8a5d00;
+        --accent: #c58700;
+        --tint: #f4f2ee;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --text: #ecebef;
+          --muted: #aaa7b2;
+          --rule: #3a3840;
+          --bg: #1c1b1f;
+          --link: #e0a526;
+          --tint: #2a2930;
+        }
+      }
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--text);
+        font:
+          16px/1.6 -apple-system,
+          BlinkMacSystemFont,
+          "Segoe UI",
+          system-ui,
+          Roboto,
+          "Helvetica Neue",
+          Arial,
+          sans-serif;
+        -webkit-text-size-adjust: 100%;
+      }
+      main {
+        max-width: 42rem;
+        margin: 0 auto;
+        padding: 3.5rem 1.25rem 2.5rem;
+      }
+      h1 {
+        margin: 0 0 1.75rem;
+        line-height: 0;
+      }
+      h1 img {
+        width: 220px;
+        height: auto;
+      }
+      h2 {
+        margin: 2.75rem 0 0.75rem;
+        padding-top: 1.25rem;
+        border-top: 1px solid var(--rule);
+        font-size: 1.25rem;
+        font-weight: 600;
+      }
+      h3 {
+        margin: 1.75rem 0 0.5rem;
+        font-size: 1rem;
+        font-weight: 600;
+      }
+      p,
+      ul,
+      ol,
+      dl {
+        margin: 0 0 1rem;
+      }
+      ul,
+      ol {
+        padding-left: 1.25rem;
+      }
+      li {
+        margin-bottom: 0.35rem;
+      }
+      b {
+        font-weight: 600;
+      }
+      a {
+        color: var(--link);
+        text-underline-offset: 2px;
+      }
+      code,
+      .download {
+        font-family: ui-monospace, "Cascadia Mono", Consolas, Menlo, monospace;
+      }
+      code {
+        padding: 0.1em 0.3em;
+        border-radius: 3px;
+        background: var(--tint);
+        font-size: 0.875em;
+        overflow-wrap: anywhere;
+      }
+      .lead {
+        font-size: 1.125rem;
+      }
+      dl {
+        display: grid;
+        grid-template-columns: 7rem 1fr;
+        gap: 0.6rem 1rem;
+      }
+      dt {
+        font-weight: 600;
+      }
+      dd {
+        margin: 0;
+      }
+      .download {
+        display: inline-block;
+        padding: 0.45rem 0.9rem;
+        border: 1px solid var(--text);
+        border-left: 4px solid var(--accent);
+        border-radius: 3px;
+        color: var(--text);
+        font-size: 0.95rem;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .download:hover,
+      .download:focus-visible {
+        background: var(--tint);
+      }
+      footer {
+        margin-top: 3rem;
+        padding-top: 1.25rem;
+        border-top: 1px solid var(--rule);
+        color: var(--muted);
+        font-size: 0.875rem;
+      }
+      footer a {
+        color: inherit;
+      }
+      @media (max-width: 30rem) {
+        main {
+          padding-top: 2rem;
+        }
+        dl {
+          grid-template-columns: 1fr;
+          gap: 0.1rem;
+        }
+        dd {
+          margin-bottom: 0.75rem;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>
+        <picture>
+          <source srcset="openpane-logo-dark.svg" media="(prefers-color-scheme: dark)" />
+          <img src="openpane-logo.svg" alt="OpenPane" width="220" height="43" />
+        </picture>
+      </h1>
+
+      <p class="lead">
+        An open-source AI assistant for Word, Excel and PowerPoint. It works with any OpenAI-compatible endpoint: a
+        company gateway such as LiteLLM, Ollama or LM Studio on your computer, or a provider such as OpenAI, Mistral AI
+        or OpenRouter. You bring the endpoint and the key.
+      </p>
+      <p>
+        You chat with the model in a pane next to your file, and it reads and edits the file through tools. By default,
+        every change is shown to you in full first, and nothing is written until you accept it.
+      </p>
+
+      <h2>In each app</h2>
+      <dl>
+        <dt>Word</dt>
+        <dd>
+          Writes headings, lists and tables as real Word content, edits by paragraph, finds and replaces text, formats it
+          and adds comments. It can record its changes as tracked changes for you to review.
+        </dd>
+        <dt>Excel</dt>
+        <dd>
+          Reads values and formulas, writes and fills formulas, formats cells, manages sheets, builds tables, sorts and
+          filters, and adds charts and conditional formatting.
+        </dd>
+        <dt>PowerPoint</dt>
+        <dd>
+          Adds slides from the template's own layouts, writes bullets and sub-bullets, edits and formats the text of
+          shapes, and deletes shapes and slides.
+        </dd>
+      </dl>
+
+      <h2>Install</h2>
+      <h3>Windows desktop</h3>
+      <p><a class="download" href="Install-OpenPane.cmd" download>Install-OpenPane.cmd</a></p>
+      <p>
+        Double-click it, then restart Word, Excel and PowerPoint. It registers OpenPane for your Windows user and does
+        not need administrator rights. If SmartScreen stops it, choose <b>More info</b>, then <b>Run anyway</b>.
+        <a href="Uninstall-OpenPane.cmd" download>Uninstall-OpenPane.cmd</a> removes it.
+      </p>
+
+      <h3>Office on the web, Mac, or a whole organisation</h3>
+      <p><a class="download" href="manifest.xml" download>manifest.xml</a></p>
+      <ul>
+        <li>
+          <b>Office on the web</b>: open a document, then <b>Home &gt; Add-ins &gt; More Add-ins &gt; My Add-ins &gt;
+          Upload My Add-in</b>.
+        </li>
+        <li>
+          <b>Mac</b>: copy the file to <code>~/Library/Containers/com.microsoft.Word/Data/Documents/wef/</code>
+          (<code>com.microsoft.Excel</code> or <code>com.microsoft.Powerpoint</code> for the other apps; create
+          <code>wef</code> if it is missing), then restart the app.
+        </li>
+        <li>
+          <b>A whole organisation</b>: a Microsoft 365 administrator uploads it in the admin center, under
+          <b>Settings &gt; Integrated apps &gt; Upload custom apps</b>.
+        </li>
+      </ul>
+      <p>
+        The README lists <a href="{{REPOSITORY_URL}}#use-the-hosted-version">other ways to install</a>, such as a shared
+        network folder. You install once: the pane loads from this site, so new versions reach you on their own.
+      </p>
+
+      <h2>First use</h2>
+      <ol>
+        <li>Open <b>Home &gt; OpenPane</b>.</li>
+        <li>
+          Choose your service. For a public one, OpenPane fills in its address and links to the page where you create a
+          key.
+        </li>
+        <li>Enter your key if the service needs one, click <b>Test connection</b>, pick a model and save.</li>
+      </ol>
+      <p>
+        Your endpoint must use HTTPS (plain HTTP works only on <code>localhost</code>) and accept requests from
+        <code>{{ORIGIN}}</code>. The public services in the list already do. A server you run yourself may need a
+        setting for it: Ollama, for example, reads the allowed origins from <code>OLLAMA_ORIGINS</code>.
+      </p>
+
+      <h2>Privacy</h2>
+      <p>
+        OpenPane has no backend and no telemetry. Your messages, and the parts of the file the model reads, go to the
+        endpoint you set and nowhere else. Apart from that endpoint, the pane only loads Microsoft's
+        <code>office.js</code>, which every Office add-in needs. Your key stays in memory unless you ask OpenPane to
+        remember it on this device.
+      </p>
+
+      <footer>
+        Version {{VERSION}} &middot; <a href="{{REPOSITORY_URL}}/releases/latest">Release notes</a> &middot;
+        <a href="{{REPOSITORY_URL}}">Source code</a> &middot;
+        <a href="{{REPOSITORY_URL}}/blob/HEAD/LICENSE">MIT licence</a> &middot;
+        <a href="{{REPOSITORY_URL}}/security/policy">Security policy</a>
+      </footer>
+    </main>
+  </body>
+</html>
