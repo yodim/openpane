@@ -306,10 +306,22 @@ describe("Word tools", () => {
       expect(await call(tools, "search_text", { text: "acme" })).toEqual({
         count: 4,
         matches: [
-          { paragraph: 1, before: "The ", match: "Acme", after: " report." },
-          { paragraph: 2, before: "", match: "acme", after: "" },
-          { paragraph: 4, before: "", match: "Acme", after: "ville is not ACME's town." },
-          { paragraph: 4, before: "Acmeville is not ", match: "ACME", after: "'s town." },
+          { occurrence: 1, paragraph: 1, before: "The ", match: "Acme", after: " report." },
+          { occurrence: 2, paragraph: 2, before: "", match: "acme", after: "" },
+          {
+            occurrence: 3,
+            paragraph: 4,
+            before: "",
+            match: "Acme",
+            after: "ville is not ACME's town.",
+          },
+          {
+            occurrence: 4,
+            paragraph: 4,
+            before: "Acmeville is not ",
+            match: "ACME",
+            after: "'s town.",
+          },
         ],
       });
       const whole = (await call(tools, "search_text", { text: "acme", wholeWord: true })) as {
@@ -320,6 +332,26 @@ describe("Word tools", () => {
         matches: Array<{ paragraph: number }>;
       };
       expect(exact.matches.map((m) => m.paragraph)).toEqual([1, 4]);
+    });
+
+    it("finds the matches the tools that act on a match find, curly quotes included", async () => {
+      const word = createFakeWord({
+        paragraphs: ["We don\u2019t stop.", "They don't care.", "Don\u2019t panic."],
+      });
+      const { tools } = createWordToolset(word.run);
+      // Word's Find matches straight and curly apostrophes alike: so does search_text now.
+      const found = (await call(tools, "search_text", { text: "don't" })) as {
+        count: number;
+        matches: Array<{ occurrence: number; paragraph: number; match: string }>;
+      };
+      expect(found.count).toBe(3);
+      expect(found.matches.map((m) => [m.occurrence, m.paragraph, m.match])).toEqual([
+        [1, 1, "don\u2019t"],
+        [2, 2, "don't"],
+        [3, 3, "Don\u2019t"],
+      ]);
+      await call(tools, "add_comment", { text: "Check", find: "don't", occurrence: 2 });
+      expect(word.doc.comments[0].range.start.text).toBe("They don't care.");
     });
 
     it("caps the list of matches and refuses long or multi-line search texts", async () => {

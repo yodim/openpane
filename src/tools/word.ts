@@ -18,7 +18,6 @@ import {
   MAX_SEARCH_LENGTH,
   SEARCH_OPTION_PROPERTIES,
   SearchOptions,
-  findMatches,
   matchContext,
   parseSearchOptions,
   parseSearchText,
@@ -203,16 +202,18 @@ function joinText(paragraphs: Word.Paragraph[]): string {
 
 const MAX_SEARCH_RESULTS = 50;
 
+/** Options for Word's Find. search_text and the tools that act on a match must use the same. */
+function findOptions(options: SearchOptions): { matchCase: boolean; matchWholeWord: boolean } {
+  return { matchCase: options.matchCase, matchWholeWord: options.wholeWord };
+}
+
 /** Runs Word's Find on the body and loads the matches. */
 async function searchBody(
   context: Word.RequestContext,
   text: string,
   options: SearchOptions
 ): Promise<Word.Range[]> {
-  const results = context.document.body.search(toWordSearchText(text), {
-    matchCase: options.matchCase,
-    matchWholeWord: options.wholeWord,
-  });
+  const results = context.document.body.search(toWordSearchText(text), findOptions(options));
   results.load("text");
   await context.sync();
   return results.items;
@@ -829,7 +830,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
 
   const searchText = defineTool<{ text: string } & SearchOptions>({
     name: "search_text",
-    description: `Finds text in the document and returns the number of matches and, for each of the first ${MAX_SEARCH_RESULTS}, its paragraph number and the text around it. Searches within paragraphs, table cells included.`,
+    description: `Finds text in the document with Word's Find, as replace_text, add_comment and format_text do, and returns the number of matches and, for each of the first ${MAX_SEARCH_RESULTS}, its occurrence number (the one add_comment and format_text take), its paragraph number and the text around it. Searches within paragraphs, table cells included.`,
     parameters: {
       type: "object",
       properties: {
@@ -847,14 +848,30 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     execute: ({ text, ...options }) =>
       run(async (context) => {
         const items = await loadParagraphs(context, "text");
+        // Word's Find, paragraph by paragraph, so that the matches, their number and their order
+        // are those of the tools that act on a match: Find treats straight and curly quotes alike,
+        // which a plain text search would not.
+        const found = items.map((paragraph) =>
+          paragraph.text === ""
+            ? null
+            : paragraph.search(toWordSearchText(text), findOptions(options)).load("text")
+        );
+        await context.sync();
         const matches: Array<Record<string, unknown>> = [];
         let count = 0;
-        items.forEach((paragraph, index) => {
-          for (const match of findMatches(paragraph.text, text, options)) {
+        found.forEach((results, index) => {
+          const paragraphText = items[index].text;
+          let from = 0;
+          for (const result of results?.items ?? []) {
             count += 1;
-            if (matches.length < MAX_SEARCH_RESULTS) {
-              matches.push({ paragraph: index + 1, ...matchContext(paragraph.text, match) });
-            }
+            if (matches.length >= MAX_SEARCH_RESULTS) continue;
+            const start = paragraphText.indexOf(result.text, from);
+            const around =
+              start === -1
+                ? { before: "", match: result.text, after: "" }
+                : matchContext(paragraphText, { start, end: start + result.text.length });
+            if (start !== -1) from = start + result.text.length;
+            matches.push({ occurrence: count, paragraph: index + 1, ...around });
           }
         });
         return { count, matches, ...(count > matches.length ? { truncated: true } : {}) };

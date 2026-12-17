@@ -4,7 +4,9 @@
  * - a paragraph inserted before or after another takes its style and list membership;
  * - text inserted next to a run takes that run's formatting;
  * - body.paragraphs lists table cell paragraphs too, in reading order;
- * - a table at the end of the body is followed by an empty paragraph.
+ * - a table at the end of the body is followed by an empty paragraph;
+ * - Find matches straight and curly quotes alike;
+ * - a table has at most 63 columns.
  * load() is a no-op and properties are live, so sync() only counts calls.
  */
 
@@ -156,7 +158,8 @@ export class FakeParagraph {
   }
 
   get listItem() {
-    if (this.listId === undefined) throw new Error("ItemNotFound: the paragraph is not a list item.");
+    if (this.listId === undefined)
+      throw new Error("ItemNotFound: the paragraph is not a list item.");
     return this.listItemOrNullObject;
   }
 
@@ -175,7 +178,8 @@ export class FakeParagraph {
         paragraph.level = value;
       },
       get listString() {
-        const list = paragraph.listId === undefined ? undefined : paragraph.doc.lists.get(paragraph.listId);
+        const list =
+          paragraph.listId === undefined ? undefined : paragraph.doc.lists.get(paragraph.listId);
         return list ? list.marker(paragraph) : "";
       },
     };
@@ -254,6 +258,11 @@ export class FakeParagraph {
     return new FakeRange(this, 0, this, this.text.length);
   }
 
+  search(text: string, options: SearchOptions = {}) {
+    this.doc.searches.push(text);
+    return collection(findInParagraph(this, text, options));
+  }
+
   /**
    * Inserts text at an offset with the formatting of the character before it (or after it, when
    * replacing text); returns the end offset.
@@ -303,7 +312,12 @@ export class FakeParagraph {
       if (offset === position) return i;
       if (offset < position + run.text.length) {
         const cut = offset - position;
-        this.runs.splice(i, 1, { ...run, text: run.text.slice(0, cut) }, { ...run, text: run.text.slice(cut) });
+        this.runs.splice(
+          i,
+          1,
+          { ...run, text: run.text.slice(0, cut) },
+          { ...run, text: run.text.slice(cut) }
+        );
         return i + 1;
       }
       position += run.text.length;
@@ -361,7 +375,8 @@ export class FakeRange {
 
   insertText(text: string, location: "Replace" | "Start" | "End" | "Before" | "After"): FakeRange {
     if (location === "Replace") {
-      if (this.start !== this.end) throw new Error("Not supported by the fake: replacing across paragraphs.");
+      if (this.start !== this.end)
+        throw new Error("Not supported by the fake: replacing across paragraphs.");
       // The new text takes the formatting of the first replaced character.
       const length = this.endOffset - this.startOffset;
       const end = this.start.insertAt(this.startOffset, text, length === 0 ? "before" : "after");
@@ -369,7 +384,9 @@ export class FakeRange {
       return new FakeRange(this.start, this.startOffset, this.start, end);
     }
     const [paragraph, offset] =
-      location === "Start" || location === "Before" ? [this.start, this.startOffset] : [this.end, this.endOffset];
+      location === "Start" || location === "Before"
+        ? [this.start, this.startOffset]
+        : [this.end, this.endOffset];
     const end = paragraph.insertAt(offset, text);
     return new FakeRange(paragraph, offset, paragraph, end);
   }
@@ -408,7 +425,8 @@ export class FakeRange {
   }
 
   set hyperlink(url: string) {
-    for (const { paragraph, from, to } of this.segments()) paragraph.format(from, to, { hyperlink: url });
+    for (const { paragraph, from, to } of this.segments())
+      paragraph.format(from, to, { hyperlink: url });
   }
 
   set styleBuiltIn(style: string) {
@@ -416,13 +434,19 @@ export class FakeRange {
   }
 
   insertComment(text: string): FakeComment {
-    const comment = new FakeComment(`c${this.doc.comments.length + 1}`, text, "OpenPane user", this);
+    const comment = new FakeComment(
+      `c${this.doc.comments.length + 1}`,
+      text,
+      "OpenPane user",
+      this
+    );
     this.doc.comments.push(comment);
     return comment;
   }
 
   delete(): void {
-    if (this.start !== this.end) throw new Error("Not supported by the fake: deleting across paragraphs.");
+    if (this.start !== this.end)
+      throw new Error("Not supported by the fake: deleting across paragraphs.");
     this.start.removeText(this.startOffset, this.endOffset);
   }
 }
@@ -443,6 +467,7 @@ export class FakeTable {
     if (values.length !== rows || values.some((row) => row.length !== columns)) {
       throw new Error("InvalidArgument: values do not match the table size.");
     }
+    if (columns > 63) throw new Error("InvalidArgument: a table has at most 63 columns.");
     this.cells = values.map((row) =>
       row.map((value) => {
         const cell = new FakeParagraph(doc, value);
@@ -508,7 +533,8 @@ export class FakeList {
 
   insertParagraph(text: string, location: "Start" | "End" | "Before" | "After"): FakeParagraph {
     const items = this.items();
-    const reference = location === "Start" || location === "Before" ? items[0] : items[items.length - 1];
+    const reference =
+      location === "Start" || location === "Before" ? items[0] : items[items.length - 1];
     const paragraph = new FakeParagraph(this.doc, text);
     if (location === "Start" || location === "End") {
       paragraph.builtIn = reference.builtIn;
@@ -516,7 +542,10 @@ export class FakeList {
       paragraph.level = reference.level;
     }
     const index = this.doc.nodeIndex(reference);
-    this.doc.insertNode(paragraph, location === "Start" || location === "Before" ? index : index + 1);
+    this.doc.insertNode(
+      paragraph,
+      location === "Start" || location === "Before" ? index : index + 1
+    );
     return paragraph;
   }
 
@@ -546,6 +575,40 @@ export class FakeList {
   }
 }
 
+interface SearchOptions {
+  matchCase?: boolean;
+  matchWholeWord?: boolean;
+}
+
+/** Word's Find within one paragraph; "^^" stands for a literal "^". */
+function findInParagraph(
+  paragraph: FakeParagraph,
+  text: string,
+  options: SearchOptions
+): FakeRange[] {
+  // Same length out as in, so offsets in the folded text are offsets in the paragraph.
+  const fold = (value: string) => {
+    const quotes = value.replace(/[\u2018\u2019]/g, "'").replace(/[\u201C\u201D]/g, '"');
+    return options.matchCase ? quotes : quotes.toLowerCase();
+  };
+  const query = fold(text.replace(/\^\^/g, "^"));
+  const isWord = (char: string | undefined) => char !== undefined && /[A-Za-z0-9_]/.test(char);
+  const haystack = fold(paragraph.text);
+  const ranges: FakeRange[] = [];
+  let at = haystack.indexOf(query);
+  while (at !== -1) {
+    const end = at + query.length;
+    const whole = !isWord(paragraph.text[at - 1]) && !isWord(paragraph.text[end]);
+    if (!options.matchWholeWord || whole) {
+      ranges.push(new FakeRange(paragraph, at, paragraph, end));
+      at = haystack.indexOf(query, end);
+    } else {
+      at = haystack.indexOf(query, at + 1);
+    }
+  }
+  return ranges;
+}
+
 function collection<T>(items: T[]) {
   return {
     items,
@@ -563,15 +626,16 @@ export type ParagraphInit =
   | { table: string[][] };
 
 export type SelectionInit =
-  | string
-  | { paragraphs: [number, number] }
-  | { cursorIn: number; offset?: number };
+  string | { paragraphs: [number, number] } | { cursorIn: number; offset?: number };
 
 /**
  * Builds a fake document. `selection` is a piece of text (the first paragraph that contains it),
  * whole paragraphs by index in body.paragraphs, or a cursor inside a paragraph.
  */
-export function createFakeWord(initial: { paragraphs: ParagraphInit[]; selection?: SelectionInit }) {
+export function createFakeWord(initial: {
+  paragraphs: ParagraphInit[];
+  selection?: SelectionInit;
+}) {
   const doc = new FakeDocument();
   for (const init of initial.paragraphs) {
     if (typeof init === "object" && "table" in init) {
@@ -583,7 +647,8 @@ export function createFakeWord(initial: { paragraphs: ParagraphInit[]; selection
     const paragraph = new FakeParagraph(doc, spec.text);
     if (spec.style) paragraph.builtIn = spec.style;
     if (spec.list) {
-      if (!doc.lists.has(spec.list.id)) doc.lists.set(spec.list.id, new FakeList(doc, spec.list.id));
+      if (!doc.lists.has(spec.list.id))
+        doc.lists.set(spec.list.id, new FakeList(doc, spec.list.id));
       doc.nextListId = Math.max(doc.nextListId, spec.list.id + 1);
       paragraph.listId = spec.list.id;
       paragraph.level = spec.list.level ?? 0;
@@ -639,28 +704,10 @@ export function createFakeWord(initial: { paragraphs: ParagraphInit[]; selection
     getComments() {
       return collection(doc.comments);
     },
-    /** Word's Find within paragraphs; "^^" stands for a literal "^". */
-    search(text: string, options: { matchCase?: boolean; matchWholeWord?: boolean } = {}) {
+    /** Word's Find within paragraphs, in reading order. */
+    search(text: string, options: SearchOptions = {}) {
       doc.searches.push(text);
-      const query = text.replace(/\^\^/g, "^");
-      const fold = (value: string) => (options.matchCase ? value : value.toLowerCase());
-      const isWord = (char: string | undefined) => char !== undefined && /[A-Za-z0-9_]/.test(char);
-      const ranges: FakeRange[] = [];
-      for (const paragraph of doc.paragraphs()) {
-        const haystack = fold(paragraph.text);
-        let at = haystack.indexOf(fold(query));
-        while (at !== -1) {
-          const end = at + query.length;
-          const whole = !isWord(paragraph.text[at - 1]) && !isWord(paragraph.text[end]);
-          if (!options.matchWholeWord || whole) {
-            ranges.push(new FakeRange(paragraph, at, paragraph, end));
-            at = haystack.indexOf(fold(query), end);
-          } else {
-            at = haystack.indexOf(fold(query), at + 1);
-          }
-        }
-      }
-      return collection(ranges);
+      return collection(doc.paragraphs().flatMap((p) => findInParagraph(p, text, options)));
     },
   };
 
