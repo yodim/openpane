@@ -31,7 +31,8 @@ describe("ConfirmationCard", () => {
     expect(html).toContain("Insert paragraph?");
     expect(html).toContain("End of document");
     expect(html).toContain(">Apply<");
-    expect(html).toContain("further changes for this request are made without asking again");
+    // Every reply with changes asks again: the card must not promise otherwise.
+    expect(html).not.toContain("without asking again");
   });
 
   it("lists every change of a batch for one decision", () => {

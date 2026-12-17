@@ -66,9 +66,6 @@ export function ConfirmationCard({ previews, onAccept, onReject }: ConfirmationC
           {preview.note ? <Text size={200}>{preview.note}</Text> : null}
         </div>
       ))}
-      <Text size={200}>
-        If you apply, further changes for this request are made without asking again.
-      </Text>
       <div className={styles.actions}>
         <Button appearance="primary" onClick={onAccept}>
           {single ? "Apply" : "Apply all"}
