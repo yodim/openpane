@@ -6,7 +6,10 @@
  * - body.paragraphs lists table cell paragraphs too, in reading order;
  * - a table at the end of the body is followed by an empty paragraph;
  * - Find matches straight and curly quotes alike;
- * - a table has at most 63 columns.
+ * - a table has at most 63 columns;
+ * - with change tracking on, deleted text and paragraphs stay in the document, marked deleted:
+ *   `text` and Find still include them, getReviewedText("Current") and getTrackedChanges do not.
+ *   (Word removes outright text inserted while tracking and then deleted; the fake marks it.)
  * load() is a no-op and properties are live, so sync() only counts calls.
  */
 
@@ -23,7 +26,26 @@ export interface RunFormat {
 
 export interface FakeRun extends RunFormat {
   text: string;
+  /** Deleted while change tracking was on, and not accepted yet. */
+  deleted?: boolean;
 }
+
+/** Word's ClientResult: the value is read after sync. */
+function result<T>(read: () => T) {
+  return {
+    get value() {
+      return read();
+    },
+  };
+}
+
+/** A tracked deletion, as getTrackedChanges lists it. */
+const DELETION = {
+  type: "Deleted",
+  load() {
+    return this;
+  },
+};
 
 type Node = FakeParagraph | FakeTable;
 
@@ -75,6 +97,12 @@ export class FakeDocument {
   changeTrackingMode = "Off";
   /** Edits made while change tracking was on, and while it was off. */
   edits = { tracked: 0, untracked: 0 };
+  /** Calls to getReviewedText, which a document without tracked deletions should not need. */
+  reviewedReads = 0;
+
+  get tracking(): boolean {
+    return this.changeTrackingMode !== "Off";
+  }
 
   /** Counts an edit as tracked or not, as Word would record it. */
   edit(): void {
@@ -116,6 +144,8 @@ export class FakeParagraph {
   listId: number | undefined;
   level = 0;
   table: FakeTable | undefined;
+  /** The paragraph mark was deleted while change tracking was on. */
+  markDeleted = false;
 
   constructor(
     readonly doc: FakeDocument,
@@ -130,6 +160,30 @@ export class FakeParagraph {
 
   get text(): string {
     return this.runs.map((run) => run.text).join("");
+  }
+
+  /** The text between two offsets as if every tracked change were accepted. */
+  reviewedSlice(start = 0, end = this.text.length): string {
+    let position = 0;
+    let kept = "";
+    for (const run of this.runs) {
+      const from = Math.max(start - position, 0);
+      const to = Math.min(end - position, run.text.length);
+      if (!run.deleted && to > from) kept += run.text.slice(from, to);
+      position += run.text.length;
+    }
+    return kept;
+  }
+
+  getReviewedText(version: string) {
+    if (version !== "Current") throw new Error("Not supported by the fake: the original text.");
+    this.doc.reviewedReads += 1;
+    return result(() => this.reviewedSlice());
+  }
+
+  getTrackedChanges() {
+    const deleted = this.markDeleted || this.runs.some((run) => run.deleted);
+    return collection(deleted ? [DELETION] : []);
   }
 
   get styleBuiltIn(): string {
@@ -217,6 +271,12 @@ export class FakeParagraph {
   }
 
   insertText(text: string, location: "Start" | "End" | "Replace"): FakeRange {
+    if (location === "Replace" && this.doc.tracking) {
+      // Word keeps the old text, marked deleted, and puts the new text after it.
+      this.removeText(0, this.text.length);
+      const at = this.text.length;
+      return new FakeRange(this, at, this, this.insertAt(at, text));
+    }
     if (location === "Replace") {
       this.runs = [];
       return this.getRange().insertText(text, "Start");
@@ -250,6 +310,12 @@ export class FakeParagraph {
   }
 
   delete(): void {
+    if (this.doc.tracking) {
+      this.removeText(0, this.text.length);
+      this.markDeleted = true;
+      this.doc.edit();
+      return;
+    }
     this.doc.edit();
     this.doc.nodes.splice(this.doc.nodeIndex(this), 1);
   }
@@ -275,7 +341,9 @@ export class FakeParagraph {
       inherit === "after"
         ? (this.runs[index] ?? this.runs[index - 1])
         : (this.runs[index - 1] ?? this.runs[index]);
-    this.runs.splice(index, 0, { ...(neighbour ?? {}), text });
+    const format: FakeRun = { ...(neighbour ?? {}), text };
+    delete format.deleted;
+    this.runs.splice(index, 0, format);
     this.moveRanges((position) => (position > offset ? position + text.length : position));
     return offset + text.length;
   }
@@ -284,6 +352,10 @@ export class FakeParagraph {
     if (end > start) this.doc.edit();
     const from = this.splitAt(start);
     const to = this.splitAt(end);
+    if (this.doc.tracking) {
+      for (const run of this.runs.slice(from, to)) run.deleted = true;
+      return;
+    }
     this.runs.splice(from, to - from);
     this.moveRanges((position) =>
       position >= end ? position - (end - start) : Math.min(position, start)
@@ -363,6 +435,16 @@ export class FakeRange {
     return this.segments()
       .map(({ paragraph, from, to }) => paragraph.text.slice(from, to))
       .join("\r");
+  }
+
+  getReviewedText(version: string) {
+    if (version !== "Current") throw new Error("Not supported by the fake: the original text.");
+    this.doc.reviewedReads += 1;
+    return result(() =>
+      this.segments()
+        .map(({ paragraph, from, to }) => paragraph.reviewedSlice(from, to))
+        .join("\r")
+    );
   }
 
   get isEmpty(): boolean {
@@ -688,6 +770,20 @@ export function createFakeWord(initial: {
     },
     get paragraphs() {
       return collection(doc.paragraphs());
+    },
+    getReviewedText(version: string) {
+      if (version !== "Current") throw new Error("Not supported by the fake: the original text.");
+      doc.reviewedReads += 1;
+      return result(() =>
+        doc
+          .paragraphs()
+          .filter((p) => !p.markDeleted)
+          .map((p) => p.reviewedSlice())
+          .join("\r")
+      );
+    },
+    getTrackedChanges() {
+      return collection(doc.paragraphs().flatMap((p) => p.getTrackedChanges().items));
     },
     insertParagraph(text: string, location: "Start" | "End"): FakeParagraph {
       const all = doc.paragraphs();

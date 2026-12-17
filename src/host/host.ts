@@ -60,7 +60,7 @@ export function toolsetForHost(
       );
     case "word":
       return withSupportedTools(
-        createWordToolset((batch) => Word.run(batch)),
+        createWordToolset((batch) => Word.run(batch), isSupported),
         isSupported
       );
     case "powerpoint":

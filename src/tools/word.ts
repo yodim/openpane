@@ -4,6 +4,7 @@ import {
   AnyToolSpec,
   HostToolset,
   Requirement,
+  RequirementCheck,
   ToolArgumentError,
   clip,
   defineTool,
@@ -23,6 +24,17 @@ import {
   parseSearchText,
   toWordSearchText,
 } from "./textSearch";
+import {
+  DocParagraph,
+  PENDING_DELETIONS_NOTE,
+  WordView,
+  findInBody,
+  keepCurrentMatches,
+  loadParagraphs,
+  readSelection,
+  readText,
+  wordView,
+} from "./wordView";
 import { WriteAnchor, writeBlocks, writeInline } from "./wordWriter";
 
 export type WordRun = <T>(batch: (context: Word.RequestContext) => Promise<T>) => Promise<T>;
@@ -46,13 +58,15 @@ const WORD_1_4: Requirement = { set: "WordApi", version: "1.4" };
 const MARKDOWN_HELP =
   "Markdown: # to ###### headings, - or 1. lists (indent for sub-items), | tables |, > quotes, ``` code blocks, **bold**, *italic*, ~~strikethrough~~, `code` and [links](https://...). They become native Word headings, lists and tables.";
 
-async function selectionText(run: WordRun): Promise<string> {
-  return run(async (context) => {
-    const selection = context.document.getSelection();
-    selection.load("text");
-    await context.sync();
-    return selection.text;
-  });
+async function selectionText(run: WordRun, view: WordView): Promise<string> {
+  return run(
+    async (context) => (await readText(context, view, context.document.getSelection())).text
+  );
+}
+
+/** Tells the model, with what it reads, that pending tracked changes leave text out. */
+function pendingNote(pendingDeletions: boolean): { trackedChanges?: string } {
+  return pendingDeletions ? { trackedChanges: PENDING_DELETIONS_NOTE } : {};
 }
 
 function parseContent(raw: Record<string, unknown>, options: { allowEmpty?: boolean } = {}) {
@@ -69,38 +83,37 @@ type SelectionTarget =
   /** The selected text (or the cursor position) inside its paragraph. */
   | { kind: "inline"; selection: Word.Range; current: string }
   /** Whole paragraphs: those the selection touches, or the empty one the cursor is in. */
-  | { kind: "paragraphs"; paragraphs: Word.Paragraph[]; current: string }
+  | { kind: "paragraphs"; paragraphs: Word.Paragraph[]; current: string; count: number }
   /** The cursor is in a paragraph with text and nothing is selected: insert after it. */
   | { kind: "after"; paragraph: Word.Paragraph };
 
 async function resolveSelection(
   context: Word.RequestContext,
+  view: WordView,
   blocks: MarkdownBlock[]
 ): Promise<SelectionTarget> {
-  const selection = context.document.getSelection();
-  selection.load("text");
-  const paragraphs = context.document.getSelection().paragraphs;
-  paragraphs.load("text,tableNestingLevel");
-  await context.sync();
+  const { selection, selected, text, paragraphs } = await readSelection(context, view);
   if (blocks.length === 0 || isInlineContent(blocks)) {
-    return { kind: "inline", selection, current: selection.text };
+    return { kind: "inline", selection, current: text };
   }
-  const items = paragraphs.items;
+  const items = paragraphs.map((item) => item.paragraph);
   if (items.some((paragraph) => paragraph.tableNestingLevel > 0)) {
     throw new Error(
       "The selection is in a table. Headings, lists, tables and several paragraphs cannot go in a table cell: write a single paragraph, or ask the user to select text outside the table."
     );
   }
-  if (selection.text === "") {
-    const paragraph = items[0];
-    return paragraph.text.trim() === ""
-      ? { kind: "paragraphs", paragraphs: [paragraph], current: "" }
-      : { kind: "after", paragraph };
+  if (selected === "") {
+    return paragraphs[0].text.trim() === ""
+      ? { kind: "paragraphs", paragraphs: [items[0]], current: "", count: 1 }
+      : { kind: "after", paragraph: items[0] };
   }
+  // Paragraphs a pending tracked change deletes whole go too, but are not shown.
+  const shown = paragraphs.filter((item) => !item.deleted);
   return {
     kind: "paragraphs",
     paragraphs: items,
-    current: items.map((paragraph) => paragraph.text).join("\n"),
+    current: shown.map((item) => item.text).join("\n"),
+    count: shown.length,
   };
 }
 
@@ -126,23 +139,12 @@ const MAX_READ_PARAGRAPHS = 200;
 const MAX_READ_CHARS = 30000;
 
 const PARAGRAPH_NUMBERS =
-  "Paragraphs are numbered from 1 in document order, table cells included, as get_outline and read_paragraphs show them.";
+  "Paragraphs are numbered from 1 in document order, table cells included, as get_outline and read_paragraphs show them; pending tracked changes count as accepted.";
 const NUMBERS_SHIFT =
   "Paragraph numbers after the edit change: read them again before another edit, or edit from the end of the document backwards.";
 
-/** Every paragraph of the body, table cells included, with the given properties loaded. */
-async function loadParagraphs(
-  context: Word.RequestContext,
-  properties: string
-): Promise<Word.Paragraph[]> {
-  const paragraphs = context.document.body.paragraphs;
-  paragraphs.load(properties);
-  await context.sync();
-  return paragraphs.items;
-}
-
-async function countParagraphs(context: Word.RequestContext): Promise<number> {
-  return (await loadParagraphs(context, "$none")).length;
+async function countParagraphs(context: Word.RequestContext, view: WordView): Promise<number> {
+  return (await loadParagraphs(context, view)).items.length;
 }
 
 function parseRange(raw: Record<string, unknown>): { from: number; to: number } {
@@ -166,11 +168,11 @@ const RANGE_PROPERTIES = {
  * table, so that they can be replaced or deleted whole.
  */
 function pickParagraphs(
-  items: Word.Paragraph[],
+  items: DocParagraph[],
   from: number,
   to: number,
   allowTables = false
-): Word.Paragraph[] {
+): DocParagraph[] {
   if (to > items.length) {
     throw new Error(
       `The document has ${plural(items.length, "paragraph")}: paragraph ${to} does not exist.`
@@ -178,7 +180,7 @@ function pickParagraphs(
   }
   const picked = items.slice(from - 1, to);
   if (allowTables) return picked;
-  const inTable = picked.findIndex((paragraph) => paragraph.tableNestingLevel > 0);
+  const inTable = picked.findIndex((item) => item.paragraph.tableNestingLevel > 0);
   if (inTable !== -1) {
     throw new Error(
       `Paragraph ${from + inTable} is in a table. Table cells cannot be edited by paragraph number: use replace_selection or replace_text for text in a table.`
@@ -216,8 +218,8 @@ async function deleteReplaced(
   }
 }
 
-function joinText(paragraphs: Word.Paragraph[]): string {
-  return paragraphs.map((paragraph) => paragraph.text).join("\n");
+function joinText(items: DocParagraph[]): string {
+  return items.map((item) => item.text).join("\n");
 }
 
 const MAX_SEARCH_RESULTS = 50;
@@ -227,16 +229,14 @@ function findOptions(options: SearchOptions): { matchCase: boolean; matchWholeWo
   return { matchCase: options.matchCase, matchWholeWord: options.wholeWord };
 }
 
-/** Runs Word's Find on the body and loads the matches. */
-async function searchBody(
+/** Runs Word's Find on the body and loads the matches, leaving out deleted text. */
+function searchBody(
   context: Word.RequestContext,
+  view: WordView,
   text: string,
   options: SearchOptions
 ): Promise<Word.Range[]> {
-  const results = context.document.body.search(toWordSearchText(text), findOptions(options));
-  results.load("text");
-  await context.sync();
-  return results.items;
+  return findInBody(context, view, toWordSearchText(text), findOptions(options));
 }
 
 const MAX_COMMENTS = 200;
@@ -264,18 +264,19 @@ function parseCommentAnchor(raw: Record<string, unknown>): CommentAnchor {
 /** Finds the range a comment is anchored on, with a label for the confirmation card. */
 async function resolveCommentAnchor(
   context: Word.RequestContext,
+  view: WordView,
   anchor: CommentAnchor
 ): Promise<{ range: Word.Range; label: string }> {
   if (anchor.kind === "paragraph") {
-    const items = await loadParagraphs(context, "text");
-    const paragraph = items[anchor.paragraph - 1];
-    if (!paragraph) throw new Error(`The document has ${plural(items.length, "paragraph")}.`);
+    const { items } = await loadParagraphs(context, view);
+    const item = items[anchor.paragraph - 1];
+    if (!item) throw new Error(`The document has ${plural(items.length, "paragraph")}.`);
     return {
-      range: paragraph.getRange("Content"),
-      label: `Paragraph ${anchor.paragraph}: "${excerpt(paragraph.text)}"`,
+      range: item.paragraph.getRange("Content"),
+      label: `Paragraph ${anchor.paragraph}: "${excerpt(item.text)}"`,
     };
   }
-  const matches = await searchBody(context, anchor.find, anchor);
+  const matches = await searchBody(context, view, anchor.find, anchor);
   if (matches.length === 0) throw new Error(`"${anchor.find}" does not appear in the document.`);
   if (anchor.occurrence > matches.length) {
     throw new Error(
@@ -406,17 +407,18 @@ function applyTextFormat(font: Word.Font, format: TextFormat): void {
 /** Finds the text to format, with a label for the confirmation card. */
 async function resolveFormatTarget(
   context: Word.RequestContext,
+  view: WordView,
   target: FormatTarget
 ): Promise<{ fonts: Word.Font[]; label: string }> {
   if (target.kind === "paragraphs") {
-    const items = await loadParagraphs(context, "text");
+    const { items } = await loadParagraphs(context, view);
     const picked = pickParagraphs(items, target.from, target.to, true);
     return {
-      fonts: picked.map((paragraph) => paragraph.font),
+      fonts: picked.map((item) => item.paragraph.font),
       label: `${rangeLabel(target.from, target.to)}: "${excerpt(joinText(picked))}"`,
     };
   }
-  const matches = await searchBody(context, target.find, target);
+  const matches = await searchBody(context, view, target.find, target);
   if (matches.length === 0) throw new Error(`"${target.find}" does not appear in the document.`);
   if (target.occurrence === undefined) {
     return {
@@ -438,7 +440,7 @@ async function resolveFormatTarget(
   };
 }
 
-export function createWordTools(run: WordRun): AnyToolSpec[] {
+export function createWordTools(run: WordRun, view: WordView): AnyToolSpec[] {
   const getSelection = defineTool<Record<string, never>>({
     name: "get_selection",
     description:
@@ -446,7 +448,15 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     parameters: { type: "object", properties: {}, additionalProperties: false },
     kind: "read",
     parse: () => ({}),
-    execute: async () => ({ text: await selectionText(run) }),
+    execute: () =>
+      run(async (context) => {
+        const { text, pendingDeletions } = await readText(
+          context,
+          view,
+          context.document.getSelection()
+        );
+        return { text, ...pendingNote(pendingDeletions) };
+      }),
   });
 
   const getDocumentText = defineTool<{ maxChars: number }>({
@@ -470,11 +480,14 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     }),
     execute: ({ maxChars }) =>
       run(async (context) => {
-        const body = context.document.body;
-        body.load("text");
-        await context.sync();
+        const body = await readText(context, view, context.document.body);
         const { text, truncated } = truncate(body.text, maxChars);
-        return { text, totalChars: body.text.length, truncated };
+        return {
+          text,
+          totalChars: body.text.length,
+          truncated,
+          ...pendingNote(body.pendingDeletions),
+        };
       }),
   });
 
@@ -494,7 +507,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     parse: (raw) => parseContent(raw, { allowEmpty: true }),
     preview: ({ markdown, blocks }) =>
       run(async (context) => {
-        const target = await resolveSelection(context, blocks);
+        const target = await resolveSelection(context, view, blocks);
         switch (target.kind) {
           case "inline":
             return {
@@ -510,7 +523,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
               target:
                 target.current === ""
                   ? "The empty paragraph with the cursor"
-                  : `The ${plural(target.paragraphs.length, "paragraph")} the selection touches`,
+                  : `The ${plural(target.count, "paragraph")} the selection touches`,
               content: clip(markdown),
               ...(target.current === "" ? {} : { current: clip(target.current, 1000) }),
             };
@@ -524,7 +537,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
       }),
     execute: ({ blocks }) =>
       run(async (context) => {
-        const target = await resolveSelection(context, blocks);
+        const target = await resolveSelection(context, view, blocks);
         if (target.kind === "inline") {
           writeInline(target.selection, blocks.length === 0 ? [] : blockRunsOf(blocks[0]));
           await context.sync();
@@ -541,7 +554,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
         if (target.kind === "paragraphs") {
           await deleteReplaced(context, target.paragraphs);
           return {
-            replaced: plural(target.paragraphs.length, "paragraph"),
+            replaced: plural(target.count, "paragraph"),
             written,
           };
         }
@@ -613,12 +626,12 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     parse: () => ({}),
     execute: () =>
       run(async (context) => {
-        const items = await loadParagraphs(context, "text,styleBuiltIn");
+        const { items, pendingDeletions } = await loadParagraphs(context, view, "styleBuiltIn");
         const headings: Array<{ paragraph: number; level: number; text: string }> = [];
-        items.forEach((paragraph, index) => {
+        items.forEach(({ paragraph, text }, index) => {
           const level = HEADING_LEVELS[paragraph.styleBuiltIn];
-          if (level !== undefined && paragraph.text.trim() !== "") {
-            headings.push({ paragraph: index + 1, level, text: excerpt(paragraph.text, 200) });
+          if (level !== undefined && text.trim() !== "") {
+            headings.push({ paragraph: index + 1, level, text: excerpt(text, 200) });
           }
         });
         return {
@@ -630,6 +643,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
                 note: "No paragraph uses a heading style. Read the document by paragraph number with read_paragraphs.",
               }
             : {}),
+          ...pendingNote(pendingDeletions),
         };
       }),
   });
@@ -661,29 +675,30 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     },
     execute: ({ from, to }) =>
       run(async (context) => {
-        const items = await loadParagraphs(
+        const { items, pendingDeletions } = await loadParagraphs(
           context,
-          "text,style,styleBuiltIn,tableNestingLevel,isListItem"
+          view,
+          "style,styleBuiltIn,tableNestingLevel,isListItem"
         );
         if (from > items.length) {
           throw new Error(`The document has ${plural(items.length, "paragraph")}.`);
         }
         const picked = items.slice(from - 1, Math.min(to, items.length));
-        const listItems = picked.map((paragraph) =>
+        const listItems = picked.map(({ paragraph }) =>
           paragraph.isListItem ? paragraph.listItem.load("level,listString") : null
         );
         if (listItems.some((item) => item !== null)) await context.sync();
 
         const paragraphs: Array<Record<string, unknown>> = [];
         let chars = 0;
-        for (const [index, paragraph] of picked.entries()) {
-          chars += paragraph.text.length;
+        for (const [index, { paragraph, text }] of picked.entries()) {
+          chars += text.length;
           if (chars > MAX_READ_CHARS && paragraphs.length > 0) break;
           const listItem = listItems[index];
           paragraphs.push({
             n: from + index,
             style: paragraph.styleBuiltIn === "Other" ? paragraph.style : paragraph.styleBuiltIn,
-            text: paragraph.text,
+            text,
             ...(listItem ? { list: { marker: listItem.listString, level: listItem.level } } : {}),
             ...(paragraph.tableNestingLevel > 0 ? { inTable: true } : {}),
           });
@@ -693,6 +708,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
           paragraphCount: items.length,
           paragraphs,
           ...(paragraphs.length < picked.length ? { truncated: true, next } : {}),
+          ...pendingNote(pendingDeletions),
         };
       }),
   });
@@ -719,7 +735,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     parse: (raw) => ({ ...parseRange(raw), ...parseContent(raw) }),
     preview: ({ from, to, markdown }) =>
       run(async (context) => {
-        const items = await loadParagraphs(context, "text,tableNestingLevel");
+        const { items } = await loadParagraphs(context, view, "tableNestingLevel");
         const picked = pickParagraphs(items, from, to);
         return {
           action: "Replace paragraphs",
@@ -730,8 +746,8 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
       }),
     execute: ({ from, to, blocks }) =>
       run(async (context) => {
-        const items = await loadParagraphs(context, "text,tableNestingLevel");
-        const picked = pickParagraphs(items, from, to);
+        const { items } = await loadParagraphs(context, view, "tableNestingLevel");
+        const picked = pickParagraphs(items, from, to).map((item) => item.paragraph);
         const written = await writeBlocks(context, blocks, {
           at: "afterParagraph",
           paragraph: picked[picked.length - 1],
@@ -740,7 +756,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
         return {
           replaced: rangeLabel(from, to),
           written,
-          paragraphCount: await countParagraphs(context),
+          paragraphCount: await countParagraphs(context, view),
         };
       }),
   });
@@ -770,7 +786,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     parse: (raw) => ({ paragraph: requireInteger(raw, "paragraph", 1), ...parseContent(raw) }),
     preview: ({ paragraph, markdown }) =>
       run(async (context) => {
-        const items = await loadParagraphs(context, "text,tableNestingLevel");
+        const { items } = await loadParagraphs(context, view, "tableNestingLevel");
         const target = items[paragraph - 1];
         if (!target) {
           throw new Error(`The document has ${plural(items.length, "paragraph")}.`);
@@ -778,7 +794,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
         return {
           action: "Insert content",
           target:
-            target.tableNestingLevel > 0
+            target.paragraph.tableNestingLevel > 0
               ? `After the table that holds paragraph ${paragraph}`
               : `After paragraph ${paragraph}: "${excerpt(target.text)}"`,
           content: clip(markdown),
@@ -786,8 +802,8 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
       }),
     execute: ({ paragraph, blocks }) =>
       run(async (context) => {
-        const items = await loadParagraphs(context, "tableNestingLevel");
-        const target = items[paragraph - 1];
+        const { items } = await loadParagraphs(context, view, "tableNestingLevel");
+        const target = items[paragraph - 1]?.paragraph;
         if (!target) {
           throw new Error(`The document has ${plural(items.length, "paragraph")}.`);
         }
@@ -799,7 +815,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
         return {
           inserted: `after paragraph ${paragraph}`,
           written,
-          paragraphCount: await countParagraphs(context),
+          paragraphCount: await countParagraphs(context, view),
         };
       }),
   });
@@ -818,7 +834,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     parse: parseRange,
     preview: ({ from, to }) =>
       run(async (context) => {
-        const items = await loadParagraphs(context, "text,tableNestingLevel");
+        const { items } = await loadParagraphs(context, view, "tableNestingLevel");
         const picked = pickParagraphs(items, from, to);
         return {
           action: "Delete paragraphs",
@@ -829,10 +845,10 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
       }),
     execute: ({ from, to }) =>
       run(async (context) => {
-        const items = await loadParagraphs(context, "text,tableNestingLevel,isListItem");
+        const { items } = await loadParagraphs(context, view, "tableNestingLevel,isListItem");
         const picked = pickParagraphs(items, from, to);
-        for (const [index, paragraph] of picked.entries()) {
-          if (to === items.length && index === picked.length - 1) {
+        for (const { paragraph, last } of picked) {
+          if (last) {
             // Word always keeps a last paragraph: empty it instead.
             paragraph.insertText("", "Replace");
             paragraph.styleBuiltIn = "Normal";
@@ -842,7 +858,10 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
           }
         }
         await context.sync();
-        return { deleted: rangeLabel(from, to), paragraphCount: await countParagraphs(context) };
+        return {
+          deleted: rangeLabel(from, to),
+          paragraphCount: await countParagraphs(context, view),
+        };
       }),
   });
 
@@ -865,22 +884,32 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     parse: (raw) => ({ text: parseSearchText(raw, "text"), ...parseSearchOptions(raw) }),
     execute: ({ text, ...options }) =>
       run(async (context) => {
-        const items = await loadParagraphs(context, "text");
+        const { items, reviewed, pendingDeletions } = await loadParagraphs(context, view);
         // Word's Find, paragraph by paragraph, so that the matches, their number and their order
         // are those of the tools that act on a match: Find treats straight and curly quotes alike,
         // which a plain text search would not.
-        const found = items.map((paragraph) =>
-          paragraph.text === ""
+        const found = items.map(({ paragraph, text: paragraphText }) =>
+          paragraphText === ""
             ? null
             : paragraph.search(toWordSearchText(text), findOptions(options)).load("text")
         );
         await context.sync();
+        // Find also matches deleted text, which the tools that act on a match leave out too.
+        const current = reviewed
+          ? new Set(
+              await keepCurrentMatches(
+                context,
+                found.flatMap((results) => results?.items ?? [])
+              )
+            )
+          : null;
         const matches: Array<Record<string, unknown>> = [];
         let count = 0;
         found.forEach((results, index) => {
           const paragraphText = items[index].text;
           let from = 0;
           for (const result of results?.items ?? []) {
+            if (current && !current.has(result)) continue;
             count += 1;
             if (matches.length >= MAX_SEARCH_RESULTS) continue;
             const start = paragraphText.indexOf(result.text, from);
@@ -892,7 +921,12 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
             matches.push({ occurrence: count, paragraph: index + 1, ...around });
           }
         });
-        return { count, matches, ...(count > matches.length ? { truncated: true } : {}) };
+        return {
+          count,
+          matches,
+          ...(count > matches.length ? { truncated: true } : {}),
+          ...pendingNote(pendingDeletions),
+        };
       }),
   });
 
@@ -924,7 +958,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     }),
     preview: ({ find, replace, ...options }) =>
       run(async (context) => {
-        const matches = await searchBody(context, find, options);
+        const matches = await searchBody(context, view, find, options);
         if (matches.length === 0) throw new Error(`"${find}" does not appear in the document.`);
         const settings = [
           options.matchCase ? "matching case" : "",
@@ -939,7 +973,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
       }),
     execute: ({ find, replace, ...options }) =>
       run(async (context) => {
-        const matches = await searchBody(context, find, options);
+        const matches = await searchBody(context, view, find, options);
         for (const match of matches) match.insertText(replace, "Replace");
         await context.sync();
         return { replaced: matches.length };
@@ -1013,12 +1047,12 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     parse: (raw) => ({ text: requireString(raw, "text"), anchor: parseCommentAnchor(raw) }),
     preview: ({ text, anchor }) =>
       run(async (context) => {
-        const { label } = await resolveCommentAnchor(context, anchor);
+        const { label } = await resolveCommentAnchor(context, view, anchor);
         return { action: "Add comment", target: label, content: clip(text) };
       }),
     execute: ({ text, anchor }) =>
       run(async (context) => {
-        const { range, label } = await resolveCommentAnchor(context, anchor);
+        const { range, label } = await resolveCommentAnchor(context, view, anchor);
         range.insertComment(text);
         await context.sync();
         return { commented: label };
@@ -1042,7 +1076,7 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     parse: (raw) => ({ ...parseRange(raw), style: requireString(raw, "style").trim() }),
     preview: ({ from, to, style }) =>
       run(async (context) => {
-        const items = await loadParagraphs(context, "text");
+        const { items } = await loadParagraphs(context, view);
         const picked = pickParagraphs(items, from, to, true);
         return {
           action: "Set paragraph style",
@@ -1053,10 +1087,10 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
       }),
     execute: ({ from, to, style }) =>
       run(async (context) => {
-        const items = await loadParagraphs(context, "$none");
+        const { items } = await loadParagraphs(context, view);
         const picked = pickParagraphs(items, from, to, true);
         const builtIn = PARAGRAPH_STYLES.find((name) => name.toLowerCase() === style.toLowerCase());
-        for (const paragraph of picked) {
+        for (const { paragraph } of picked) {
           if (builtIn) paragraph.styleBuiltIn = builtIn as Word.Paragraph["styleBuiltIn"];
           else paragraph.style = style;
         }
@@ -1100,12 +1134,12 @@ export function createWordTools(run: WordRun): AnyToolSpec[] {
     parse: (raw) => ({ target: parseFormatTarget(raw), format: parseTextFormat(raw) }),
     preview: ({ target, format }) =>
       run(async (context) => {
-        const { label } = await resolveFormatTarget(context, target);
+        const { label } = await resolveFormatTarget(context, view, target);
         return { action: "Format text", target: label, content: describeFormat(format) };
       }),
     execute: ({ target, format }) =>
       run(async (context) => {
-        const { fonts, label } = await resolveFormatTarget(context, target);
+        const { fonts, label } = await resolveFormatTarget(context, view, target);
         for (const font of fonts) applyTextFormat(font, format);
         await context.sync();
         return { formatted: label, format: describeFormat(format) };
@@ -1161,13 +1195,17 @@ async function withTracking<T>(
   }
 }
 
-export function createWordToolset(run: WordRun): HostToolset {
+export function createWordToolset(
+  run: WordRun,
+  isSupported: RequirementCheck = () => false
+): HostToolset {
+  const view = wordView(isSupported);
   let trackChanges = false;
   let writing = false;
   const tracked: WordRun = (batch) =>
     run((context) => (writing && trackChanges ? withTracking(context, batch) : batch(context)));
   // Every write tool runs its changes through `tracked`; previews and reads never do.
-  const tools = createWordTools(tracked).map((tool) =>
+  const tools = createWordTools(tracked, view).map((tool) =>
     tool.kind !== "write"
       ? tool
       : {
@@ -1186,7 +1224,7 @@ export function createWordToolset(run: WordRun): HostToolset {
     hostName: "Word",
     tools,
     readSelection: async () => {
-      const text = await selectionText(run);
+      const text = await selectionText(run, view);
       return text === "" ? "" : `Selected text:\n${text}`;
     },
     trackChanges: {

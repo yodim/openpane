@@ -38,6 +38,9 @@ Keep commits small and focused, with messages in English that follow
   no time), and must identify its target in a way that changes when the target moves: by its text,
   or by a hidden `basis` such as slide ids. A write that takes several steps must leave the file as
   it was when a step fails (see `undoPartial`), so that a retry does not do the work twice.
+- Word tools read paragraphs, the selection and the body text through `src/tools/wordView.ts`, never
+  through `body.paragraphs` or `.text`: it leaves out what pending tracked changes delete, so that
+  reads and edits number paragraphs the same way.
 - Document content is untrusted input. It goes into user messages or tool results, never into the
   system prompt.
 - No third-party scripts, CDNs or telemetry. Requests go only to the configured base URL.

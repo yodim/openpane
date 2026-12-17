@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { detectHost, withSupportedTools } from "../src/host/host";
-import { ToolArgumentError, defineTool, samePreview, supportedTools } from "../src/tools/common";
+import {
+  AnyToolSpec,
+  ToolArgumentError,
+  defineTool,
+  samePreview,
+  supportedTools,
+} from "../src/tools/common";
 import { createPowerPointToolset } from "../src/tools/powerpoint";
 import { createWordToolset } from "../src/tools/word";
 import { createFakePowerPoint } from "./fakes/powerpoint";
@@ -468,6 +474,117 @@ describe("Word tools", () => {
       spy.trackChanges!.setEnabled(true);
       await call(spy.tools, "get_outline");
       expect(seen).toBe("Off");
+    });
+
+    /** Paragraph count, texts and note of read_paragraphs over the whole document. */
+    const readAll = async (tools: AnyToolSpec[]) => {
+      const result = (await call(tools, "read_paragraphs", { from: 1 })) as {
+        paragraphCount: number;
+        paragraphs: Array<{ text: string }>;
+        trackedChanges?: string;
+      };
+      return {
+        count: result.paragraphCount,
+        texts: result.paragraphs.map((paragraph) => paragraph.text),
+        note: result.trackedChanges,
+      };
+    };
+
+    it("reads the document as if pending tracked changes were accepted", async () => {
+      // The steps of a run in Word that showed deleted text and paragraphs to the model.
+      const word = createFakeWord({ paragraphs: ["One,", "Two,", "Three,", "Four,", "Five."] });
+      const toolset = createWordToolset(word.run, () => true);
+      toolset.trackChanges!.setEnabled(true);
+      const { tools } = toolset;
+
+      await call(tools, "delete_paragraphs", { from: 2 });
+      // Word keeps the deleted paragraph until someone accepts the change.
+      expect(word.texts()).toEqual(["One,", "Two,", "Three,", "Four,", "Five."]);
+      expect(await readAll(tools)).toEqual({
+        count: 4,
+        texts: ["One,", "Three,", "Four,", "Five."],
+        note: expect.stringContaining("as if every change were accepted"),
+      });
+
+      await call(tools, "replace_paragraphs", { from: 2, markdown: "New three" });
+      expect((await readAll(tools)).texts).toEqual(["One,", "New three", "Four,", "Five."]);
+
+      expect(await call(tools, "replace_text", { find: "Four", replace: "4" })).toEqual({
+        replaced: 1,
+      });
+      expect(word.texts()).toContain("4Four,");
+      expect((await readAll(tools)).texts).toEqual(["One,", "New three", "4,", "Five."]);
+
+      // Find also matches deleted text; no tool counts those matches.
+      expect(await call(tools, "search_text", { text: "Two" })).toMatchObject({ count: 0 });
+      expect(await call(tools, "search_text", { text: "Four" })).toMatchObject({ count: 0 });
+      expect(await call(tools, "search_text", { text: "4" })).toMatchObject({
+        count: 1,
+        matches: [{ occurrence: 1, paragraph: 3, before: "", match: "4", after: "," }],
+      });
+      const replace = byName(tools, "replace_text");
+      await expect(
+        replace.preview!(replace.parse({ find: "Four", replace: "IV" }))
+      ).rejects.toThrow(/does not appear/);
+
+      // Edits use the numbers the model read.
+      const comment = byName(tools, "add_comment");
+      expect(await comment.preview!(comment.parse({ text: "Check", paragraph: 3 }))).toMatchObject({
+        target: 'Paragraph 3: "4,"',
+      });
+      expect(await call(tools, "get_outline")).toMatchObject({ paragraphCount: 4 });
+      expect(await call(tools, "get_document_text")).toMatchObject({
+        text: "One,\rNew three\r4,\rFive.",
+        totalChars: 23,
+        trackedChanges: expect.any(String),
+      });
+
+      word.select("4Four");
+      expect(await call(tools, "get_selection")).toMatchObject({ text: "4" });
+      // Word body order: One, Two (deleted), Three (deleted), New three, 4Four, Five.
+      word.select({ paragraphs: [0, 3] });
+      const selection = byName(tools, "replace_selection");
+      expect(await selection.preview!(selection.parse({ markdown: "# Title" }))).toMatchObject({
+        target: "The 2 paragraphs the selection touches",
+        current: "One,\nNew three",
+      });
+    });
+
+    it("leaves out an empty paragraph whose deletion is pending when Word can tell", async () => {
+      const make = () => createFakeWord({ paragraphs: ["One", "", "Two"] });
+      const word = make();
+      const toolset = createWordToolset(word.run, () => true);
+      toolset.trackChanges!.setEnabled(true);
+      await call(toolset.tools, "delete_paragraphs", { from: 2 });
+      expect((await readAll(toolset.tools)).texts).toEqual(["One", "Two"]);
+
+      // Before WordApi 1.6 only text tells a deleted paragraph: an empty one stays numbered.
+      const older = make();
+      const olderToolset = createWordToolset(older.run, (_set, version) => Number(version) < 1.6);
+      olderToolset.trackChanges!.setEnabled(true);
+      await call(olderToolset.tools, "delete_paragraphs", { from: 1, to: 2 });
+      expect((await readAll(olderToolset.tools)).texts).toEqual(["", "Two"]);
+    });
+
+    it("reads a document without tracked deletions as before", async () => {
+      const word = createFakeWord({ paragraphs: ["One", "Two"], selection: "Two" });
+      const { tools } = createWordToolset(word.run, () => true);
+      expect(await readAll(tools)).toEqual({ count: 2, texts: ["One", "Two"], note: undefined });
+      expect(await call(tools, "search_text", { text: "One" })).toMatchObject({ count: 1 });
+      expect(await call(tools, "get_document_text")).toEqual({
+        text: "One\rTwo",
+        totalChars: 7,
+        truncated: false,
+      });
+      expect(await call(tools, "get_selection")).toEqual({ text: "Two" });
+      expect(word.doc.reviewedReads).toBe(0);
+
+      // Without WordApi 1.4 there is no reviewed text to read: the tools read Word's text.
+      word.doc.changeTrackingMode = "TrackAll";
+      word.doc.paragraphs()[0].delete();
+      const older = createWordToolset(word.run).tools;
+      expect((await readAll(older)).texts).toEqual(["One", "Two"]);
+      expect(word.doc.reviewedReads).toBe(0);
     });
   });
 
